@@ -43,3 +43,24 @@ export struct TensorView {
     std::vector<std::size_t> shape;
     std::span<const std::byte> data; // points into tensor_container_
 };
+
+export std::size_t
+numel(const std::vector<std::size_t> &shape) // {2,3,4} -> 24, {} -> 1
+{
+    return std::accumulate(shape.begin(), shape.end(), std::size_t{1},
+                           std::multiplies<>{});
+}
+export std::vector<std::size_t>
+contiguous_strides(const std::vector<std::size_t> &shape) {
+    auto strides = std::vector{shape};
+    strides.emplace_back(1);
+    strides.erase(strides.begin());
+    for (int i = strides.size() - 2; i >= 0; --i) {
+        strides[i] = strides[i] * strides[i + 1];
+    }
+    return strides;
+}
+// {2,3,4} -> {12,4,1}: each stride is the product of all dimensions to its
+// right
+//
+// export class Tensor {}

@@ -51,14 +51,16 @@ export class SafeTensorsLoader {
     std::unordered_map<std::string, TensorInfo> tensors_;
     int json_indent_level_ = 2;
     bool print_header_ = false;
+    bool print_diag_ = false;
     nlohmann::json header_ = __null;
 
 public:
     explicit SafeTensorsLoader(std::string filepath,
                                const int json_indent_level = 2,
-                               const bool print_header = false)
+                               const bool print_header = false,
+                               const bool print_diag = false)
         : filepath_{std::move(filepath)}, json_indent_level_{json_indent_level},
-          print_header_{print_header} {
+          print_header_{print_header}, print_diag_{print_diag} {
         this->loadTensors();
     }
     void loadTensors() {
@@ -72,11 +74,13 @@ public:
             f.seekg(0, std::ios::end);
             total_len_ = f.tellg();
             f.seekg(0, std::ios::beg);
-            std::println("Total length is {} bytes", total_len_);
+            if (print_diag_)
+                std::println("Total length is {} bytes", total_len_);
 
             // Header length
             f.read(reinterpret_cast<char *>(&header_len_), sizeof header_len_);
-            std::println("Header is {} bytes", header_len_);
+            if (print_diag_)
+                std::println("Header is {} bytes", header_len_);
 
             // Tensors-only length
             tensors_data_len_ = total_len_ - header_len_ - sizeof(header_len_);
@@ -116,10 +120,10 @@ public:
                                         std::size_t{1}, std::multiplies<>{});
                     auto expected_volume = end - begin;
                     auto actual_volume = element_count * size_of(dtype);
-                    if (end - begin != element_count * size_of(dtype))
+                    if (expected_volume != actual_volume)
                         throw std::runtime_error{std::format(
                             "Size mismatch for {}, expected {} but got {}.",
-                            name, end - begin, element_count * size_of(dtype))};
+                            name, expected_volume, actual_volume)};
                     tensors_.emplace(name, TensorInfo{.dtype = dtype,
                                                       .shape = shape,
                                                       .begin = begin,
