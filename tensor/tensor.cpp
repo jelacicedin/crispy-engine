@@ -38,23 +38,8 @@ export constexpr std::size_t size_of(const DType t) {
     std::unreachable();
 }
 
-
-
 export struct TensorView {
     DType dtype;
     std::vector<std::size_t> shape;
     std::span<const std::byte> data; // points into tensor_container_
-};
-
-struct Block {
-    TensorView ln_1_w, ln_1_b;
-    TensorView attn_w, attn_b, attn_proj_w, attn_proj_b;
-    TensorView ln_2_w, ln_2_b;
-    TensorView mlp_fc_w, mlp_fc_b, mlp_proj_w, mlp_proj_b;
-};
-
-struct GPT2Weights {
-    TensorView wte, wpe;
-    std::vector<Block> h; // 12 for gpt2-small
-    TensorView ln_f_w, ln_f_b;
 };

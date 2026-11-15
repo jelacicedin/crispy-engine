@@ -1,6 +1,7 @@
 //
 // Created by edinj on 2026-11-08.
 //
+export module safetensors;
 import json;
 import std;
 import errors;
@@ -33,13 +34,15 @@ DType parse_dtype(const std::string_view s) {
     throw std::invalid_argument{"Unknown dtype: " + std::string(s)};
 }
 
+} // namespace
+
 struct TensorInfo {
     DType dtype; // F32, F16, ...
     std::vector<std::size_t> shape;
     std::size_t begin, end; // data_offsets, relative to container_
 };
 
-class SafeTensorsLoader {
+export class SafeTensorsLoader {
     std::vector<std::byte> tensor_bytes_container_;
     std::string filepath_;
     std::uint64_t header_len_ = 0;
@@ -58,7 +61,6 @@ public:
           print_header_{print_header} {
         this->loadTensors();
     }
-    explicit SafeTensorsLoader() = default;
     void loadTensors() {
         std::ifstream f(filepath_, std::ios::binary);
         try {
@@ -144,59 +146,21 @@ public:
                 std::runtime_error{"Cannot read file: " + filepath_});
         }
     }
-    TensorView getTensor(const std::string &name) {
+    TensorView getTensor(const std::string &name) const {
         // Seek through the unordered map
-        auto tensor_it = tensors_.find(name);
+        const auto tensor_it = tensors_.find(name);
         if (tensor_it == tensors_.end()) {
             throw std::runtime_error{"Could not find tensor \"" + name + "\""};
         }
         const TensorInfo &tensor_info = tensor_it->second; // Getting the value
-        // Sanity check for tensor data lengths
-        if (tensor_info.end < tensor_info.begin ||
-            tensor_info.end > tensor_bytes_container_.size())
-            throw std::runtime_error{"Bad data_offsets for " + name};
 
         // Get a pointer to the relevant data start and length via slicing
         auto tensor_data =
             std::span<const std::byte>{tensor_bytes_container_}.subspan(
                 tensor_info.begin, tensor_info.end - tensor_info.begin);
 
-        return TensorView{tensor_info.dtype, tensor_info.shape, tensor_data};
+        return TensorView{.dtype = tensor_info.dtype,
+                          .shape = tensor_info.shape,
+                          .data = tensor_data};
     }
 };
-} // namespace
-
-int main(int argc, char **argv) {
-    // Path from the command line if given, otherwise the one CMake baked in.
-    const std::string filepath = argc > 1 ? argv[1] : CRISPY_DEFAULT_MODEL;
-
-    try {
-        SafeTensorsLoader loader{filepath, 2, true};
-
-        // 1. A known tensor has the right dtype, shape and byte size
-        auto [dtype, shape, data] = loader.getTensor("wte.weight");
-        if (dtype != DType::F32)
-            throw std::runtime_error{"wte: wrong dtype"};
-        if (shape != std::vector<std::size_t>{50257, 768})
-            throw std::runtime_error{"wte: wrong shape"};
-        if (data.size() != 50257 * 768 * size_of(DType::F32))
-            throw std::runtime_error{"wte: wrong byte size"};
-
-        // 2. The bytes look like real floats: print the first few
-        std::array<float, 5> first{};
-        std::memcpy(first.data(), data.data(), sizeof first);
-        std::println("wte[0][:5] = {}", first);
-
-        // 3. A missing name throws
-        try {
-            loader.getTensor("does.not.exist");
-            throw std::logic_error{"missing tensor did not throw"};
-        } catch (const std::runtime_error &) {
-            // expected
-        }
-
-        std::println("smoke test OK");
-    } catch (const std::exception &e) {
-        print_exception(e);
-    }
-}
