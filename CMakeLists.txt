@@ -15,3 +15,12 @@ add_subdirectory(common)
 add_subdirectory(tensor)
 add_subdirectory(tensor-loading)
 add_subdirectory(gpt2)
+
+# Testing suite Google Test
+include(FetchContent)
+FetchContent_Declare(googletest
+        URL https://github.com/google/googletest/releases/download/v1.17.0/googletest-1.17.0.tar.gz)
+FetchContent_MakeAvailable(googletest)
+
+enable_testing()
+add_subdirectory(tests)
