@@ -34,7 +34,7 @@ DType parse_dtype(const std::string_view s) {
 }
 
 struct TensorInfo {
-    std::string dtype; // "F32", "F16", ...
+    DType dtype; // F32, F16, ...
     std::vector<std::size_t> shape;
     std::size_t begin, end; // data_offsets, relative to container_
 };
@@ -76,9 +76,13 @@ public:
             f.read(reinterpret_cast<char *>(&header_len_), sizeof header_len_);
             std::println("Header is {} bytes", header_len_);
 
+            // Tensors-only length
+            tensors_data_len_ = total_len_ - header_len_ - sizeof(header_len_);
+
             // Header pretty JSON printout
             std::string raw_json(header_len_, '\0');
             f.read(raw_json.data(), static_cast<std::streamsize>(header_len_));
+
             try {
                 header_ = nlohmann::json::parse(raw_json);
                 if (print_header_)
@@ -89,15 +93,35 @@ public:
                     const auto &name = item.key();
                     const auto &v = item.value();
                     if (name == "__metadata__")
-                        continue; // optional string->string map, not a tensor
+                        continue; // optional string->string map, skip because
+                                  // it is not a tensor
                     auto off = v["data_offsets"];
-                    tensors_.emplace(
-                        name,
-                        TensorInfo{
-                            .dtype = v["dtype"].get<std::string>(),
-                            .shape = v["shape"].get<std::vector<std::size_t>>(),
-                            .begin = off[0].get<std::size_t>(),
-                            .end = off[1].get<std::size_t>()});
+
+                    // Checking the offsets and data volume
+                    auto shape = v["shape"].get<std::vector<std::size_t>>();
+                    auto dtype = parse_dtype(v["dtype"].get<std::string>());
+                    auto begin = off[0].get<std::size_t>();
+                    auto end = off[1].get<std::size_t>();
+                    const auto data_len =
+                        static_cast<std::size_t>(tensors_data_len_);
+                    // Check offsets
+                    if (begin > end || end > data_len)
+                        throw std::runtime_error{"Bad data offsets for " +
+                                                 name};
+                    // Check data volume
+                    const std::size_t element_count =
+                        std::accumulate(shape.begin(), shape.end(),
+                                        std::size_t{1}, std::multiplies<>{});
+                    auto expected_volume = end - begin;
+                    auto actual_volume = element_count * size_of(dtype);
+                    if (end - begin != element_count * size_of(dtype))
+                        throw std::runtime_error{std::format(
+                            "Size mismatch for {}, expected {} but got {}.",
+                            name, end - begin, element_count * size_of(dtype))};
+                    tensors_.emplace(name, TensorInfo{.dtype = dtype,
+                                                      .shape = shape,
+                                                      .begin = begin,
+                                                      .end = end});
                 }
 
             } catch (const std::exception &e) {
@@ -106,9 +130,6 @@ public:
                 std::println("{}", message);
                 throw;
             }
-
-            // Tensors-only length
-            tensors_data_len_ = total_len_ - header_len_ - sizeof(header_len_);
 
             // Load container
             tensor_bytes_container_.resize(tensors_data_len_);
@@ -140,8 +161,7 @@ public:
             std::span<const std::byte>{tensor_bytes_container_}.subspan(
                 tensor_info.begin, tensor_info.end - tensor_info.begin);
 
-        return TensorView{parse_dtype(tensor_info.dtype), tensor_info.shape,
-                          tensor_data};
+        return TensorView{tensor_info.dtype, tensor_info.shape, tensor_data};
     }
 };
 } // namespace
