@@ -12,13 +12,20 @@
 # explicit = true
 # ///
 """Runs reference GPT-2 on a fixed prompt and dumps intermediates to reference/."""
+import json
 from pathlib import Path
+import numpy as np
+import tiktoken
+import torch
 from safetensors.numpy import save_file
 from transformers import GPT2LMHeadModel, GPT2Tokenizer
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "reference"
 MODEL = ROOT / "models" / "gpt2"
+
+# initialize dump temp
+dumps = {}
 
 
 def save(name):
@@ -36,12 +43,9 @@ def main():
     # Check for existence of output folder
     OUT.mkdir(exist_ok=True)
 
-    # initialize dump temp
-    dumps = {}
-
     # Register hooks for storing forward inference tensors
-    model.transformer.wte.register_forward_hook(save("wte_out"))
-    for i, block in enumerate(model.transformer.h):
+    pytorch_model.transformer.wte.register_forward_hook(save("wte_out"))
+    for i, block in enumerate(pytorch_model.transformer.h):
         block.attn.register_forward_hook(save(f"h.{i}.attn_out"))
         block.mlp.register_forward_hook(save(f"h.{i}.mlp_out"))
         block.register_forward_hook(save(f"h.{i}.out"))
@@ -49,11 +53,14 @@ def main():
     # Find test sentence
     prompts = json.loads((ROOT / "testdata" / "prompts.json").read_text())
     # Initialize test sentence
-    test_input_tokens = tiktoken.get_encoding("gpt2").encode("Hello, my name is")
+    test_input_tokens = tiktoken.get_encoding("gpt2").encode(prompts["hello"])
 
     with torch.no_grad():
-        logits = model(torch.tensor([test_input_tokens])).logits
+        logits = pytorch_model(torch.tensor([test_input_tokens])).logits
     dumps["logits"] = logits.numpy()
+
+    # This is dumped only so that we can get the token count for c++ testing
+    dumps["tokens"] = np.array(test_input_tokens, dtype=np.int32)
 
     save_file(dumps, OUT / "gpt2_hello.safetensors")
 

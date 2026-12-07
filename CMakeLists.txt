@@ -1,8 +1,8 @@
-cmake_minimum_required(VERSION 4.4)
+cmake_minimum_required(VERSION 4.2)
 
 # `import std` is still experimental in CMake; this key is specific to CMake 4.4
 # and must be updated if CMake reports it as unknown after an upgrade.
-set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "f35a9ac6-8463-4d38-8eec-5d6008153e7d")
+set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")   # CMake 4.2
 project(crispy_engine LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
