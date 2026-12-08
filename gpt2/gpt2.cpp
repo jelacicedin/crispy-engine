@@ -61,13 +61,12 @@ struct GPT2Weights {
 };
 
 export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
-                             const std::filesystem::path &config_path) {
+                             const GPT2Config &gpt2_config) {
     // Architecturally dependent on GPT2 itself
     GPT2Weights weights{.wte = loader.getTensor("wte.weight"),
                         .wpe = loader.getTensor("wpe.weight"),
                         .ln_f_w = loader.getTensor("ln_f.weight"),
                         .ln_f_b = loader.getTensor("ln_f.bias")};
-    GPT2Config gpt2_config = load_config(config_path);
     weights.h.reserve(gpt2_config.n_layer);
     for (int i = 0; i < gpt2_config.n_head; i++) {
         auto t = [&](std::string_view suffix) {

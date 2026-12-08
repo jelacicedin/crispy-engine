@@ -8,6 +8,7 @@ import tensor;
 import gpt2;
 
 TEST(SafeTensorsLoader, WteHasExpectedShape) {
+    auto C = load_config(GOOD_CONFIG_PATH);
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
     auto wte = loader.getTensor("wte.weight");
     EXPECT_EQ(wte.dtype, DType::F32);
@@ -28,7 +29,7 @@ TEST(SafeTensorsLoader, MissingShapeThrows) {
 TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
     auto C = load_config(GOOD_CONFIG_PATH);
-    auto w = load_gpt2(loader);
+    auto w = load_gpt2(loader, C);
 
     EXPECT_EQ(w.h.size(), C.n_head);
     EXPECT_EQ(w.wte.shape, (std::vector{C.n_vocab, C.n_embd}));
