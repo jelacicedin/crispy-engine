@@ -27,15 +27,16 @@ TEST(SafeTensorsLoader, MissingShapeThrows) {
 
 TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
+    constexpr auto C = gpt2_small_config;
     auto w = load_gpt2(loader);
 
-    EXPECT_EQ(w.h.size(), 12);
-    EXPECT_EQ(w.wte.shape, (std::vector<std::size_t>{50257, 768}));
-    EXPECT_EQ(w.wpe.shape, (std::vector<std::size_t>{1024, 768}));
+    EXPECT_EQ(w.h.size(), C.n_head);
+    EXPECT_EQ(w.wte.shape, (std::vector{C.n_vocab, C.n_embd}));
+    EXPECT_EQ(w.wpe.shape, (std::vector{C.n_ctx, C.n_embd}));
     EXPECT_EQ(w.h[0].attn_w.shape,
-              (std::vector<std::size_t>{768, 2304})); // fused QKV
-    EXPECT_EQ(w.h[11].mlp_proj_w.shape, (std::vector<std::size_t>{3072, 768}));
-    EXPECT_EQ(w.ln_f_w.shape, (std::vector<std::size_t>{768}));
+              (std::vector{C.n_embd, C.qkv_dim()})); // fused QKV
+    EXPECT_EQ(w.h[11].mlp_proj_w.shape, (std::vector{C.mlp_dim(), C.n_embd}));
+    EXPECT_EQ(w.ln_f_w.shape, (std::vector{C.n_embd}));
 }
 
 TEST(SafeTensorsLoader, HelloReferenceDumpHasExpectedShapes) {
@@ -55,4 +56,31 @@ TEST(SafeTensorsLoader, HelloReferenceDumpHasExpectedShapes) {
         EXPECT_EQ(loader.getTensor(std::format("h.{}.out", i)).shape,
                   (std::vector<size_t>{1, 5, 768}));
     }
+}
+
+TEST(GPT2Config, GoodConfigLoadTest) {
+    const GPT2Config config = load_config(GOOD_CONFIG_PATH);
+    EXPECT_EQ(config.n_vocab, 50257);
+    EXPECT_EQ(config.n_ctx, 1024);
+    EXPECT_EQ(config.n_head, 12);
+    EXPECT_EQ(config.n_embd, 768);
+    EXPECT_EQ(config.n_layer, 12);
+    EXPECT_EQ(config.qkv_dim(), 2304);
+    EXPECT_EQ(config.mlp_dim(), 3072);
+    EXPECT_EQ(config.head_dim(), 64);
+}
+
+TEST(GPT2Config, BadConfigFloat) {
+    EXPECT_THROW(load_config(BAD_CONFIG_FLOAT_PATH), std::invalid_argument);
+}
+
+TEST(GPT2Config, MissingValueThrows) {
+    EXPECT_THROW(load_config(BAD_CONFIG_MISSING_VALUE_PATH),
+                 std::invalid_argument);
+}
+TEST(GPT2Config, NegValueThrows) {
+    EXPECT_THROW(load_config(BAD_CONFIG_NEGATIVE_PATH), std::invalid_argument);
+}
+TEST(GPT2Config, StringValueThrows) {
+    EXPECT_THROW(load_config(BAD_CONFIG_STRING_PATH), std::invalid_argument);
 }
