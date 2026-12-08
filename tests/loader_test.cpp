@@ -27,7 +27,7 @@ TEST(SafeTensorsLoader, MissingShapeThrows) {
 
 TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
-    constexpr auto C = gpt2_small_config;
+    auto C = load_config(GOOD_CONFIG_PATH);
     auto w = load_gpt2(loader);
 
     EXPECT_EQ(w.h.size(), C.n_head);

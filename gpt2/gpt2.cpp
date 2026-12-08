@@ -54,22 +54,22 @@ export GPT2Config load_config(const std::filesystem::path &path) {
     };
 }
 
-// Small helper for fixed gpt2 hyperparams
-export inline constexpr GPT2Config gpt2_small_config{};
-
 struct GPT2Weights {
     TensorView wte, wpe;
     std::vector<Block> h; // 12 for gpt2-small
     TensorView ln_f_w, ln_f_b;
 };
 
-export GPT2Weights load_gpt2(const SafeTensorsLoader &loader) {
+export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
+                             const std::filesystem::path &config_path) {
+    // Architecturally dependent on GPT2 itself
     GPT2Weights weights{.wte = loader.getTensor("wte.weight"),
                         .wpe = loader.getTensor("wpe.weight"),
                         .ln_f_w = loader.getTensor("ln_f.weight"),
                         .ln_f_b = loader.getTensor("ln_f.bias")};
-    weights.h.reserve(gpt2_small_config.n_layer);
-    for (int i = 0; i < 12; i++) {
+    GPT2Config gpt2_config = load_config(config_path);
+    weights.h.reserve(gpt2_config.n_layer);
+    for (int i = 0; i < gpt2_config.n_head; i++) {
         auto t = [&](std::string_view suffix) {
             return loader.getTensor(std::format("h.{}.{}", i, suffix));
         };
