@@ -45,6 +45,8 @@ def main():
 
     # Register hooks for storing forward inference tensors
     pytorch_model.transformer.wte.register_forward_hook(save("wte_out"))
+    pytorch_model.transformer.wpe.register_forward_hook(save("wpe_out"))
+    pytorch_model.transformer.drop.register_forward_hook(save("embeds_out"))
     for i, block in enumerate(pytorch_model.transformer.h):
         block.attn.register_forward_hook(save(f"h.{i}.attn_out"))
         block.mlp.register_forward_hook(save(f"h.{i}.mlp_out"))
