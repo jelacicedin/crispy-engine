@@ -31,7 +31,7 @@ TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
     auto C = load_config(GOOD_CONFIG_PATH);
     auto w = load_gpt2(loader, C);
 
-    EXPECT_EQ(w.h.size(), C.n_head);
+    EXPECT_EQ(w.h.size(), C.n_layer);
     EXPECT_EQ(w.wte.shape, (std::vector{C.n_vocab, C.n_embd}));
     EXPECT_EQ(w.wpe.shape, (std::vector{C.n_ctx, C.n_embd}));
     EXPECT_EQ(w.h[0].attn_w.shape,

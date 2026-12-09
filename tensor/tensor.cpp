@@ -125,7 +125,7 @@ public:
 
     const std::vector<std::size_t> &shape() const { return shape_; }
     // 2D first; generalize later
-    float &operator()(std::size_t i, std::size_t j) {
+    float &operator()(std::size_t i, std::size_t j) const {
         auto index = i * strides_[0] + j * strides_[1];
         return storage_->data[index];
     }

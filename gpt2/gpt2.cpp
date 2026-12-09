@@ -68,7 +68,7 @@ export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
                         .ln_f_w = loader.getTensor("ln_f.weight"),
                         .ln_f_b = loader.getTensor("ln_f.bias")};
     weights.h.reserve(gpt2_config.n_layer);
-    for (int i = 0; i < gpt2_config.n_head; i++) {
+    for (int i = 0; i < gpt2_config.n_layer; i++) {
         auto t = [&](std::string_view suffix) {
             return loader.getTensor(std::format("h.{}.{}", i, suffix));
         };
