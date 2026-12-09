@@ -96,6 +96,42 @@ export class Tensor {
         out += ']';
     }
 
+    static void add_rec(const Tensor &a, const Tensor &b, Tensor &out,
+                        const std::size_t dim, const std::size_t off_a, std::size_t off_b,
+                        const std::size_t off_out) {
+        if (dim == a.shape_.size()) { // all indices fixed: one element
+            out.storage_->data[off_out] =
+                a.storage_->data[off_a] + b.storage_->data[off_b];
+            return;
+        }
+        for (std::size_t i = 0; i < a.shape_[dim]; ++i) {
+            add_rec(a, b, out, dim + 1, off_a + i * a.strides_[dim],
+                    off_b + i * b.strides_[dim],
+                    off_out + i * out.strides_[dim]);
+        }
+    }
+
+    static void sub_rec(const Tensor &a, const Tensor &b, Tensor &out,
+                        const std::size_t dim, const std::size_t off_a, std::size_t off_b, const std::size_t off_out) {
+        if (dim == a.shape_.size()) { // all indices fixed: one element
+            out.storage_->data[off_out] =
+                a.storage_->data[off_a] - b.storage_->data[off_b];
+            return;
+        }
+        for (std::size_t i = 0; i < a.shape_[dim]; ++i) {
+            sub_rec(a, b, out, dim + 1, off_a + i * a.strides_[dim],
+                    off_b + i * b.strides_[dim],
+                    off_out + i * out.strides_[dim]);
+        }
+    }
+
+    bool is_contiguous() const {
+        if (this->strides_ == contiguous_strides(this->shape())) {
+            return true;
+        }
+        return false;
+    }
+
 public:
     explicit Tensor(const std::vector<std::size_t> &shape)
         : shape_(shape), strides_(contiguous_strides(shape)) {
@@ -125,9 +161,61 @@ public:
 
     const std::vector<std::size_t> &shape() const { return shape_; }
     // 2D first; generalize later
-    float &operator()(std::size_t i, std::size_t j) const {
-        auto index = i * strides_[0] + j * strides_[1];
+    float &operator()(std::size_t i, std::size_t j) {
+        const auto index = i * strides_[0] + j * strides_[1];
         return storage_->data[index];
+    }
+
+    float operator()(std::size_t i, std::size_t j) const {
+        const auto index = i * strides_[0] + j * strides_[1];
+        const float ret_data = storage_->data[index];
+        return ret_data;
+    }
+
+    static bool is_contiguous(const Tensor &a) {
+        if (a.strides_ == contiguous_strides(a.shape_)) {
+            return true;
+        }
+        return false;
+    }
+
+    // Friend operators for symmetric operations
+    friend Tensor operator+(const Tensor &a, const Tensor &b) {
+        if (a.shape_ != b.shape_)
+            throw std::invalid_argument{
+                std::format("Incompatible shapes for a + b: {} and {}",
+                            a.shape_, b.shape_)};
+        Tensor out{a.shape_};
+        if (a.is_contiguous() && is_contiguous(b)) {
+            // Tensors are contiguous, use flat loop for sums
+            for (std::size_t i = 0; i < a.storage_->data.size(); ++i) {
+                out.storage_->data[i] =
+                    a.storage_->data[i] + b.storage_->data[i];
+            }
+        } else {
+            // Tensors are both not contiguous, need to do recursion
+            add_rec(a, b, out, 0, a.offset_, b.offset_, out.offset_);
+        }
+        return out;
+    }
+
+    friend Tensor operator-(const Tensor &a, const Tensor &b) {
+        if (a.shape_ != b.shape_)
+            throw std::invalid_argument{
+                std::format("Incompatible shapes for a + b: {} and {}",
+                            a.shape_, b.shape_)};
+        Tensor out{a.shape_};
+        if (a.is_contiguous() && is_contiguous(b)) {
+            // Tensors are contiguous, use flat loop for sums
+            for (std::size_t i = 0; i < a.storage_->data.size(); ++i) {
+                out.storage_->data[i] =
+                    a.storage_->data[i] - b.storage_->data[i];
+            }
+        } else {
+            // Tensors are both not contiguous, need to do recursion
+            sub_rec(a, b, out, 0, a.offset_, b.offset_, out.offset_);
+        }
+        return out;
     }
 
     // TODO: for large tensors this must be improved to auto-shorten

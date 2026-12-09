@@ -6,6 +6,7 @@
 import std;
 import safetensors;
 import tensor;
+import gpt2;
 
 namespace {
 
@@ -30,9 +31,9 @@ TEST(HelloReference, WteOutIsRowsOfWte) {
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
     SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
 
-    const TensorView tokens_view = ref.getTensor("tokens");
-    const TensorView wte_out_view = ref.getTensor("wte_out");
-    const TensorView wte_view = model.getTensor("wte.weight");
+    const TensorView tokens_view = ref.get_tensor("tokens");
+    const TensorView wte_out_view = ref.get_tensor("wte_out");
+    const TensorView wte_view = model.get_tensor("wte.weight");
 
     ASSERT_EQ(tokens_view.dtype, DType::I32);
     ASSERT_EQ(wte_out_view.dtype, DType::F32);
@@ -74,22 +75,22 @@ TEST(HelloReference, WpeAndWteSums) {
     SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
 
     // Reference part
-    const TensorView ref_tokens_view = ref.getTensor("tokens");
-    const TensorView ref_embeds_view = ref.getTensor("embeds_out"); // {1, 5, 768}
+    const TensorView ref_tokens_view = ref.get_tensor("tokens");
+    const TensorView ref_embeds_view =
+        ref.get_tensor("embeds_out"); // {1, 5, 768}
 
     // Model part
-    const TensorView model_wte_view =
-        model.getTensor("wte.weight"); // {50257, 768}
-    const TensorView model_wpe_view =
-        model.getTensor("wpe.weight"); // {1024, 768}
-
+    const Tensor model_wte =
+        Tensor(model.get_tensor("wte.weight")); // {50257, 768}
+    const Tensor model_wpe =
+        Tensor(model.get_tensor("wpe.weight")); // {1024, 768}
     const auto tokens = to_vector<std::int32_t>(ref_tokens_view);
+
+    auto model_embeds = embedding(model_wte, model_wpe, tokens);
     const auto embeds = to_vector<float>(ref_embeds_view);
-    const auto wte = to_vector<float>(model_wte_view);
-    const auto wpe = to_vector<float>(model_wpe_view);
 
     const std::size_t n_tokens = tokens.size();
-    const std::size_t n_embd = model_wte_view.shape[1];
+    const std::size_t n_embd = model_wte.shape()[1];
 
     float max_abs_err = 0.0f;
     constexpr auto EPSILON = 1e-5;
@@ -97,10 +98,56 @@ TEST(HelloReference, WpeAndWteSums) {
         const auto token = static_cast<std::size_t>(tokens[t]);
         for (std::size_t c = 0; c < n_embd; ++c) { // From 0 to 767
             const float expected = embeds[t * n_embd + c];
-            const float actual = wte[token * n_embd + c] + wpe[t * n_embd + c];
+            const float actual = model_embeds(t, c);
             max_abs_err = std::max(max_abs_err, std::abs(expected - actual));
         }
     }
 
     EXPECT_EQ(max_abs_err, 0.0f);
+}
+TEST(Embedding, EmptyTokensGiveEmptyTensor) {
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const Tensor wte = Tensor(model.get_tensor("wte.weight"));
+    const Tensor wpe = Tensor(model.get_tensor("wpe.weight"));
+
+    const std::vector<std::int32_t> tokens{};
+    auto embeds = embedding(wte, wpe, tokens);
+    EXPECT_EQ(embeds.shape(), (std::vector<std::size_t>{0, 768}));
+}
+
+TEST(Embedding, TokenOutsideVocabThrows) {
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const Tensor wte = Tensor(model.get_tensor("wte.weight"));
+    const Tensor wpe = Tensor(model.get_tensor("wpe.weight"));
+
+    const std::vector<std::int32_t> tokens{15496, 50257}; // vocab is 0..50256
+    EXPECT_THROW(embedding(wte, wpe, tokens), std::runtime_error);
+}
+
+TEST(Embedding, NegativeTokenThrows) {
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const Tensor wte = Tensor(model.get_tensor("wte.weight"));
+    const Tensor wpe = Tensor(model.get_tensor("wpe.weight"));
+
+    const std::vector<std::int32_t> tokens{-1};
+    EXPECT_THROW(embedding(wte, wpe, tokens), std::runtime_error);
+}
+
+TEST(Embedding, FullContextFits) {
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const Tensor wte = Tensor(model.get_tensor("wte.weight"));
+    const Tensor wpe = Tensor(model.get_tensor("wpe.weight"));
+
+    const std::vector<std::int32_t> tokens(1024, 0); // positions 0..1023
+    auto embeds = embedding(wte, wpe, tokens);
+    EXPECT_EQ(embeds.shape(), (std::vector<std::size_t>{1024, 768}));
+}
+
+TEST(Embedding, OverContextThrows) {
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const Tensor wte = Tensor(model.get_tensor("wte.weight"));
+    const Tensor wpe = Tensor(model.get_tensor("wpe.weight"));
+
+    const std::vector<std::int32_t> tokens(1025, 0);
+    EXPECT_THROW(embedding(wte, wpe, tokens), std::runtime_error);
 }

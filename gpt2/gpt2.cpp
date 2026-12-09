@@ -8,10 +8,10 @@ import safetensors;
 import json;
 
 struct Block {
-    TensorView ln_1_w, ln_1_b;
-    TensorView attn_w, attn_b, attn_proj_w, attn_proj_b;
-    TensorView ln_2_w, ln_2_b;
-    TensorView mlp_fc_w, mlp_fc_b, mlp_proj_w, mlp_proj_b;
+    Tensor ln_1_w, ln_1_b;
+    Tensor attn_w, attn_b, attn_proj_w, attn_proj_b;
+    Tensor ln_2_w, ln_2_b;
+    Tensor mlp_fc_w, mlp_fc_b, mlp_proj_w, mlp_proj_b;
 };
 
 export struct GPT2Config {
@@ -55,22 +55,22 @@ export GPT2Config load_config(const std::filesystem::path &path) {
 }
 
 struct GPT2Weights {
-    TensorView wte, wpe;
+    Tensor wte, wpe;
     std::vector<Block> h; // 12 for gpt2-small
-    TensorView ln_f_w, ln_f_b;
+    Tensor ln_f_w, ln_f_b;
 };
 
 export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
                              const GPT2Config &gpt2_config) {
     // Architecturally dependent on GPT2 itself
-    GPT2Weights weights{.wte = loader.getTensor("wte.weight"),
-                        .wpe = loader.getTensor("wpe.weight"),
-                        .ln_f_w = loader.getTensor("ln_f.weight"),
-                        .ln_f_b = loader.getTensor("ln_f.bias")};
+    GPT2Weights weights{.wte = Tensor(loader.get_tensor("wte.weight")),
+                        .wpe = Tensor(loader.get_tensor("wpe.weight")),
+                        .ln_f_w = Tensor(loader.get_tensor("ln_f.weight")),
+                        .ln_f_b = Tensor(loader.get_tensor("ln_f.bias"))};
     weights.h.reserve(gpt2_config.n_layer);
-    for (int i = 0; i < gpt2_config.n_layer; i++) {
+    for (std::size_t i = 0; i < gpt2_config.n_layer; i++) {
         auto t = [&](std::string_view suffix) {
-            return loader.getTensor(std::format("h.{}.{}", i, suffix));
+            return Tensor(loader.get_tensor(std::format("h.{}.{}", i, suffix)));
         };
         weights.h.push_back(Block{
             .ln_1_w = t("ln_1.weight"),
@@ -88,4 +88,72 @@ export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
         });
     }
     return weights;
+}
+
+export Tensor layer_norm(const Tensor &input, const Tensor &gamma,
+                         const Tensor &beta, const float epsilon = 1e-5) {
+    const auto n_tokens = input.shape()[0];
+    const auto n_embed = input.shape()[1];
+
+    std::vector<float> mean_vec(n_tokens, 0.0);
+    std::vector<float> var_vec(n_tokens, 0.0);
+
+    // Mean
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        float mean = 0.0;
+        for (std::size_t c = 0; c < n_embed; ++c) {
+            mean += input(t, c);
+        }
+        mean = mean / n_embed;
+        mean_vec[t] = mean;
+    }
+    // Var
+    auto square = [](const float val) { return val * val; };
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        float var = 0.0;
+        for (std::size_t c = 0; c < n_embed; ++c) {
+            var += square(input(t, c) - mean_vec[t]);
+        }
+        var = var / n_embed + epsilon; // Small numerical corrective factor
+        var_vec[t] = var;
+    }
+}
+
+export Tensor
+embedding(const Tensor &wte, const Tensor &wpe,
+          const std::span<const std::int32_t>
+              tokens) { // Note: by convention, spans are passed by value, not
+                        // by reference, since they are already pointers
+    const auto n_tokens = tokens.size();
+    if (const auto n_ctx = wpe.shape()[0]; n_tokens > n_ctx) {
+        throw std::runtime_error{std::format(
+            "Passed {} tokens, which is more than the context size {}",
+            n_tokens, n_ctx)};
+    }
+
+    const auto n_embd = wte.shape()[1];
+    const auto vocab_size = wte.shape()[0];
+    if (n_tokens == 0) {
+        return Tensor{std::vector<std::size_t>{0, n_embd}};
+    }
+
+    // Reserve memory for embeds tensor
+    auto embeds = Tensor{std::vector{n_tokens, n_embd}};
+
+    // Do checks
+    for (std::size_t t = 0; t < n_tokens; ++t) { // From 0 to 4
+        const auto token = static_cast<std::size_t>(tokens[t]);
+        // Range check
+        if (token >= vocab_size) {
+            throw std::runtime_error{std::format(
+                "Token {} with ID {} is outside of the vocab range: {}.", t,
+                token, vocab_size)};
+        }
+        for (std::size_t c = 0; c < n_embd; ++c) {
+            embeds(t, c) = wte(token, c) + wpe(t, c);
+        }
+    }
+
+
+    return embeds;
 }

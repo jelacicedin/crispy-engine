@@ -46,6 +46,10 @@ def main():
     # Register hooks for storing forward inference tensors
     pytorch_model.transformer.wte.register_forward_hook(save("wte_out"))
     pytorch_model.transformer.wpe.register_forward_hook(save("wpe_out"))
+    pytorch_model.transformer.ln_1.register_forward_hook(save("ln_1_out"))
+    
+    # Registering the dropout layer for the initial embeds, as it is the
+    # only layer that accepts the x[t] = wpe(t) + wte(token[t]) without modification
     pytorch_model.transformer.drop.register_forward_hook(save("embeds_out"))
     for i, block in enumerate(pytorch_model.transformer.h):
         block.attn.register_forward_hook(save(f"h.{i}.attn_out"))

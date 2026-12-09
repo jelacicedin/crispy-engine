@@ -10,7 +10,7 @@ import gpt2;
 TEST(SafeTensorsLoader, WteHasExpectedShape) {
     auto C = load_config(GOOD_CONFIG_PATH);
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
-    auto wte = loader.getTensor("wte.weight");
+    auto wte = loader.get_tensor("wte.weight");
     EXPECT_EQ(wte.dtype, DType::F32);
     EXPECT_EQ(wte.shape, (std::vector<std::size_t>{50257, 768}));
     EXPECT_EQ(wte.data.size(), 50257 * 768 * size_of(DType::F32));
@@ -18,12 +18,12 @@ TEST(SafeTensorsLoader, WteHasExpectedShape) {
 
 TEST(SafeTensorsLoader, MissingTensorThrows) {
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
-    EXPECT_THROW(loader.getTensor("does.not.exist"), std::runtime_error);
+    EXPECT_THROW(loader.get_tensor("does.not.exist"), std::runtime_error);
 }
 
 TEST(SafeTensorsLoader, MissingShapeThrows) {
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
-    EXPECT_THROW(loader.getTensor("does.not.exist"), std::runtime_error);
+    EXPECT_THROW(loader.get_tensor("does.not.exist"), std::runtime_error);
 }
 
 TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
@@ -32,12 +32,12 @@ TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
     auto w = load_gpt2(loader, C);
 
     EXPECT_EQ(w.h.size(), C.n_layer);
-    EXPECT_EQ(w.wte.shape, (std::vector{C.n_vocab, C.n_embd}));
-    EXPECT_EQ(w.wpe.shape, (std::vector{C.n_ctx, C.n_embd}));
-    EXPECT_EQ(w.h[0].attn_w.shape,
+    EXPECT_EQ(w.wte.shape(), (std::vector{C.n_vocab, C.n_embd}));
+    EXPECT_EQ(w.wpe.shape(), (std::vector{C.n_ctx, C.n_embd}));
+    EXPECT_EQ(w.h[0].attn_w.shape(),
               (std::vector{C.n_embd, C.qkv_dim()})); // fused QKV
-    EXPECT_EQ(w.h[11].mlp_proj_w.shape, (std::vector{C.mlp_dim(), C.n_embd}));
-    EXPECT_EQ(w.ln_f_w.shape, (std::vector{C.n_embd}));
+    EXPECT_EQ(w.h[11].mlp_proj_w.shape(), (std::vector{C.mlp_dim(), C.n_embd}));
+    EXPECT_EQ(w.ln_f_w.shape(), (std::vector{C.n_embd}));
 }
 
 TEST(SafeTensorsLoader, HelloReferenceDumpHasExpectedShapes) {
@@ -47,14 +47,14 @@ TEST(SafeTensorsLoader, HelloReferenceDumpHasExpectedShapes) {
 
     SafeTensorsLoader loader{HELLO_REFERENCE_SAFETENSORS};
 
-    TensorView tokens = loader.getTensor("tokens");
+    TensorView tokens = loader.get_tensor("tokens");
     std::size_t n_tokens =
         tokens.shape[0]; // 5 for what should be "Hello, my name is"
 
-    EXPECT_EQ(loader.getTensor("logits").shape,
+    EXPECT_EQ(loader.get_tensor("logits").shape,
               (std::vector<size_t>{1, n_tokens, 50257}));
     for (int i = 0; i < 12; ++i) {
-        EXPECT_EQ(loader.getTensor(std::format("h.{}.out", i)).shape,
+        EXPECT_EQ(loader.get_tensor(std::format("h.{}.out", i)).shape,
                   (std::vector<size_t>{1, 5, 768}));
     }
 }

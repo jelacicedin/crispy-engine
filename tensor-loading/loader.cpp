@@ -150,7 +150,7 @@ public:
                 std::runtime_error{"Cannot read file: " + filepath_});
         }
     }
-    TensorView getTensor(const std::string &name) const {
+    TensorView get_tensor(const std::string &name) const {
         // Seek through the unordered map
         const auto tensor_it = tensors_.find(name);
         if (tensor_it == tensors_.end()) {
