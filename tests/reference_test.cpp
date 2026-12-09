@@ -151,3 +151,89 @@ TEST(Embedding, OverContextThrows) {
     const std::vector<std::int32_t> tokens(1025, 0);
     EXPECT_THROW(embedding(wte, wpe, tokens), std::runtime_error);
 }
+
+TEST(HelloReference, LayerNormMatchesLn1) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+
+    const TensorView ref_ln_view = ref.get_tensor("h.0.ln_1_out"); // {1, 5, 768}
+    const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+    const auto ref_ln = to_vector<float>(ref_ln_view);
+
+    const Tensor wte = Tensor(model.get_tensor("wte.weight"));
+    const Tensor wpe = Tensor(model.get_tensor("wpe.weight"));
+    const Tensor gamma = Tensor(model.get_tensor("h.0.ln_1.weight"));
+    const Tensor beta = Tensor(model.get_tensor("h.0.ln_1.bias"));
+
+    const auto embeds = embedding(wte, wpe, tokens);
+    const auto ln = layer_norm(embeds, gamma, beta);
+
+    const std::size_t n_tokens = tokens.size();
+    const std::size_t n_embd = wte.shape()[1];
+    ASSERT_EQ(ref_ln_view.shape,
+              (std::vector<std::size_t>{1, n_tokens, n_embd}));
+    ASSERT_EQ(ln.shape(), (std::vector<std::size_t>{n_tokens, n_embd}));
+
+    float max_abs_err = 0.0f;
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        for (std::size_t c = 0; c < n_embd; ++c) {
+            const float expected = ref_ln[t * n_embd + c];
+            max_abs_err = std::max(max_abs_err, std::abs(expected - ln(t, c)));
+        }
+    }
+    EXPECT_LT(max_abs_err, 1e-5f) << "max abs err: " << max_abs_err;
+}
+
+TEST(LayerNorm, NormalizesRow) {
+    // mean 2.5, biased var 1.25
+    const Tensor x{std::vector<std::size_t>{1, 4}, std::vector<float>{1, 2, 3, 4}};
+    const Tensor gamma{std::vector<std::size_t>{4}, std::vector<float>{1, 1, 1, 1}};
+    const Tensor beta{std::vector<std::size_t>{4}, std::vector<float>{0, 0, 0, 0}};
+
+    const auto out = layer_norm(x, gamma, beta);
+    const float rstd = 1.0f / std::sqrt(1.25f + 1e-5f);
+    for (std::size_t c = 0; c < 4; ++c) {
+        EXPECT_NEAR(out(0, c), (static_cast<float>(c + 1) - 2.5f) * rstd, 1e-6f);
+    }
+}
+
+TEST(LayerNorm, AppliesGammaAndBeta) {
+    const Tensor x{std::vector<std::size_t>{1, 4}, std::vector<float>{1, 2, 3, 4}};
+    const Tensor gamma{std::vector<std::size_t>{4}, std::vector<float>{2, 2, 2, 2}};
+    const Tensor beta{std::vector<std::size_t>{4}, std::vector<float>{1, 1, 1, 1}};
+
+    const auto out = layer_norm(x, gamma, beta);
+    const float rstd = 1.0f / std::sqrt(1.25f + 1e-5f);
+    for (std::size_t c = 0; c < 4; ++c) {
+        const float norm = (static_cast<float>(c + 1) - 2.5f) * rstd;
+        EXPECT_NEAR(out(0, c), norm * 2.0f + 1.0f, 1e-6f);
+    }
+}
+
+TEST(LayerNorm, ConstantRowGivesBeta) {
+    // var 0: epsilon keeps it finite, every value is 0 before the shift
+    const Tensor x{std::vector<std::size_t>{1, 3}, std::vector<float>{7, 7, 7}};
+    const Tensor gamma{std::vector<std::size_t>{3}, std::vector<float>{5, 5, 5}};
+    const Tensor beta{std::vector<std::size_t>{3}, std::vector<float>{0.5f, -1, 2}};
+
+    const auto out = layer_norm(x, gamma, beta);
+    EXPECT_FLOAT_EQ(out(0, 0), 0.5f);
+    EXPECT_FLOAT_EQ(out(0, 1), -1.0f);
+    EXPECT_FLOAT_EQ(out(0, 2), 2.0f);
+}
+
+TEST(LayerNorm, RowsAreIndependent) {
+    // second row is the first shifted by 100: same output
+    const Tensor x{std::vector<std::size_t>{2, 4},
+                   std::vector<float>{1, 2, 3, 4, 101, 102, 103, 104}};
+    const Tensor gamma{std::vector<std::size_t>{4}, std::vector<float>{1, 1, 1, 1}};
+    const Tensor beta{std::vector<std::size_t>{4}, std::vector<float>{0, 0, 0, 0}};
+
+    const auto out = layer_norm(x, gamma, beta);
+    for (std::size_t c = 0; c < 4; ++c) {
+        EXPECT_NEAR(out(0, c), out(1, c), 1e-5f);
+    }
+}

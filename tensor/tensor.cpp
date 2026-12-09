@@ -97,8 +97,8 @@ export class Tensor {
     }
 
     static void add_rec(const Tensor &a, const Tensor &b, Tensor &out,
-                        const std::size_t dim, const std::size_t off_a, std::size_t off_b,
-                        const std::size_t off_out) {
+                        const std::size_t dim, const std::size_t off_a,
+                        std::size_t off_b, const std::size_t off_out) {
         if (dim == a.shape_.size()) { // all indices fixed: one element
             out.storage_->data[off_out] =
                 a.storage_->data[off_a] + b.storage_->data[off_b];
@@ -112,7 +112,8 @@ export class Tensor {
     }
 
     static void sub_rec(const Tensor &a, const Tensor &b, Tensor &out,
-                        const std::size_t dim, const std::size_t off_a, std::size_t off_b, const std::size_t off_out) {
+                        const std::size_t dim, const std::size_t off_a,
+                        std::size_t off_b, const std::size_t off_out) {
         if (dim == a.shape_.size()) { // all indices fixed: one element
             out.storage_->data[off_out] =
                 a.storage_->data[off_a] - b.storage_->data[off_b];
@@ -139,6 +140,30 @@ public:
         storage_->data = {std::vector<float>(numel(shape), 0.0)};
     }
 
+    explicit Tensor(const std::vector<std::size_t> &shape, const float value)
+        : shape_(shape), strides_(contiguous_strides(shape)) {
+        storage_ = std::make_shared<Storage>();
+        storage_->data = {std::vector<float>(numel(shape), value)};
+    }
+
+    explicit Tensor(const std::vector<std::size_t> &shape,
+                    std::vector<float> vals)
+        : shape_(shape), strides_(contiguous_strides(shape)) {
+        const std::size_t multi = std::accumulate(
+            std::begin(shape), std::end(shape), static_cast<std::size_t>(1),
+            std::multiplies<std::size_t>());
+        if (multi != vals.size()) {
+            throw std::runtime_error(
+                std::format("Specified vector could not be converted into "
+                            "tensor of dimensions {}",
+                            shape));
+        }
+        storage_ = std::make_shared<Storage>();
+        storage_->data =
+            std::move(vals); // std:reserve is unnecessary since std::move
+                             // already moves the whole buffer
+    }
+
     // Constructor from TensorView
     explicit Tensor(const TensorView &view)
         : shape_{view.shape}, strides_{contiguous_strides(view.shape)} {
@@ -160,14 +185,28 @@ public:
     }
 
     const std::vector<std::size_t> &shape() const { return shape_; }
+
     // 2D first; generalize later
-    float &operator()(std::size_t i, std::size_t j) {
-        const auto index = i * strides_[0] + j * strides_[1];
+    float &operator()(const std::size_t i, const std::size_t j) {
+        const auto index = i * strides_[0] + j * strides_[1] + offset_;
         return storage_->data[index];
     }
 
-    float operator()(std::size_t i, std::size_t j) const {
-        const auto index = i * strides_[0] + j * strides_[1];
+    // Const version, does copying of rvalue
+    float operator()(const std::size_t i, const std::size_t j) const {
+        const auto index = i * strides_[0] + j * strides_[1] + offset_;
+        const float ret_data = storage_->data[index];
+        return ret_data;
+    }
+
+    // 1D version
+    float &operator()(const std::size_t i) {
+        const auto index = i * strides_[0] + offset_;
+        return storage_->data[index];
+    }
+    // Const version, does copying of rvalue
+    float operator()(const std::size_t i) const {
+        const auto index = i * strides_[0] + offset_;
         const float ret_data = storage_->data[index];
         return ret_data;
     }

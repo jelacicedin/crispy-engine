@@ -114,9 +114,21 @@ export Tensor layer_norm(const Tensor &input, const Tensor &gamma,
         for (std::size_t c = 0; c < n_embed; ++c) {
             var += square(input(t, c) - mean_vec[t]);
         }
-        var = var / n_embed + epsilon; // Small numerical corrective factor
+        var = var / n_embed ;
         var_vec[t] = var;
     }
+
+    auto norm_tensor = Tensor(input.shape());
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        auto rstd =
+            1.0f / std::sqrt(var_vec[t]+
+                            epsilon); // once per row: 1 sqrt, 1 division
+        for (std::size_t c = 0; c < n_embed; ++c) {
+            norm_tensor(t,c) =
+                (input(t, c) - mean_vec[t]) * rstd * gamma(c) + beta(c);
+        }
+    }
+    return norm_tensor;
 }
 
 export Tensor
@@ -153,7 +165,6 @@ embedding(const Tensor &wte, const Tensor &wpe,
             embeds(t, c) = wte(token, c) + wpe(t, c);
         }
     }
-
 
     return embeds;
 }
