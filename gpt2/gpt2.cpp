@@ -4,6 +4,7 @@
 export module gpt2;
 import std;
 import tensor;
+import ops;
 import safetensors;
 import json;
 
@@ -90,47 +91,6 @@ export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
     return weights;
 }
 
-export Tensor layer_norm(const Tensor &input, const Tensor &gamma,
-                         const Tensor &beta, const float epsilon = 1e-5) {
-    const auto n_tokens = input.shape()[0];
-    const auto n_embed = input.shape()[1];
-
-    std::vector<float> mean_vec(n_tokens, 0.0);
-    std::vector<float> var_vec(n_tokens, 0.0);
-
-    // Mean
-    for (std::size_t t = 0; t < n_tokens; ++t) {
-        float mean = 0.0;
-        for (std::size_t c = 0; c < n_embed; ++c) {
-            mean += input(t, c);
-        }
-        mean = mean / n_embed;
-        mean_vec[t] = mean;
-    }
-    // Var
-    auto square = [](const float val) { return val * val; };
-    for (std::size_t t = 0; t < n_tokens; ++t) {
-        float var = 0.0;
-        for (std::size_t c = 0; c < n_embed; ++c) {
-            var += square(input(t, c) - mean_vec[t]);
-        }
-        var = var / n_embed;
-        var_vec[t] = var;
-    }
-
-    auto norm_tensor = Tensor(input.shape());
-    for (std::size_t t = 0; t < n_tokens; ++t) {
-        auto rstd =
-            1.0f /
-            std::sqrt(var_vec[t] + epsilon); // once per row: 1 sqrt, 1 division
-        for (std::size_t c = 0; c < n_embed; ++c) {
-            norm_tensor(t, c) =
-                (input(t, c) - mean_vec[t]) * rstd * gamma(c) + beta(c);
-        }
-    }
-    return norm_tensor;
-}
-
 export Tensor
 embedding(const Tensor &wte, const Tensor &wpe,
           const std::span<const std::int32_t>
@@ -169,13 +129,57 @@ embedding(const Tensor &wte, const Tensor &wpe,
     return embeds;
 }
 
-export Tensor linear(const Tensor &x, const Tensor &W) { return matmul(x, W); }
-
-export Tensor linear(const Tensor &x, const Tensor &W, const Tensor &b) {
-    if (b.shape().size() != 1 || b.shape()[0] != W.shape()[1]) {
+export Tensor attention(const Tensor &qkv, const GPT2Config &C) {
+    if (qkv.shape().size() != 2 || qkv.shape()[1] != C.qkv_dim()) {
         throw std::invalid_argument{std::format(
-            "Bias tensor shape {} does not align with input shape {}",
-            b.shape(), x.shape())};
+            "attention expects [T, {}], got {}", C.qkv_dim(), qkv.shape())};
     }
-    return matmul(x, W) + b;
+
+    const std::size_t T = qkv.shape()[0];
+    const std::size_t E = C.n_embd;     // 768
+    const std::size_t D = C.head_dim(); // 64
+    const float scale = 1.0f / std::sqrt(static_cast<float>(D));
+
+    Tensor out{std::vector{T, E}, 0.0f};
+    std::vector<float> p(T); // one row of scores/probabilities
+
+    for (std::size_t h = 0; h < C.n_head; ++h) {
+        const std::size_t q0 = h * D;         // q columns of head h
+        const std::size_t k0 = E + h * D;     // k columns
+        const std::size_t v0 = 2 * E + h * D; // v columns
+
+        for (std::size_t t = 0; t < T; ++t) {
+            // scores: s only goes up to t, that's the causal mask
+            for (std::size_t s = 0; s <= t; ++s) {
+                float dot = 0.0f;
+                for (std::size_t d = 0; d < D; ++d) {
+                    dot += qkv(t, q0 + d) * qkv(s, k0 + d);
+                }
+                p[s] = dot * scale;
+            }
+            // inplace softmax over s = 0..t
+            softmax(std::span{p}.first(t + 1));
+            // weighted sum of v, written into head h's columns
+            for (std::size_t d = 0; d < D; ++d) {
+                float acc = 0.0f;
+                for (std::size_t s = 0; s <= t; ++s) {
+                    acc += p[s] * qkv(s, v0 + d);
+                }
+                out(t, q0 + d) = acc;
+            }
+        }
+    }
+    return out;
+}
+
+export Tensor MLP(const Tensor &x, const Tensor &mlp_fc_w,
+                  const Tensor &mlp_fc_b, const Tensor &mlp_proj_w,
+                  const Tensor &mlp_proj_b) {
+    // Project up
+    auto out = gelu(linear(x, mlp_fc_w, mlp_fc_b));
+
+    // Project back down
+    out = linear(out, mlp_proj_w, mlp_proj_b);
+
+    return out;
 }

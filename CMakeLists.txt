@@ -13,6 +13,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_subdirectory(common)
 add_subdirectory(tensor)
+add_subdirectory(ops)
 add_subdirectory(tensor-loading)
 add_subdirectory(gpt2)
 

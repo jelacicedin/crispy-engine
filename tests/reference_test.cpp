@@ -2,10 +2,15 @@
 // Checks against the PyTorch reference dump made by scripts/dump_reference.py.
 // Created by Edin at 2026-12-08.
 //
+// TODO: move the HelloReference tests to a TEST_F fixture: load ref, model,
+// config, load_gpt2 weights and tokens once in SetUpTestSuite (std::optional
+// members), GTEST_SKIP in SetUp, plus a max_abs_err(ref, out) helper.
+//
 #include <gtest/gtest.h> // #include must come BEFORE import std (GCC is picky about the order)
 import std;
 import safetensors;
 import tensor;
+import ops;
 import gpt2;
 
 namespace {
@@ -59,13 +64,6 @@ TEST(HelloReference, WteOutIsRowsOfWte) {
     }
     EXPECT_EQ(max_abs_err, 0.0f);
 }
-// TODO(you): the real Phase 1 step-one test.
-//   1. Dump the embedding *sum* (wte + wpe) in dump_reference.py. The wte hook
-//      above only sees the token half. Which module's output is exactly the
-//      sum? (Look at GPT2Model.forward; in eval mode one module is a no-op.)
-//   2. Write a compare helper returning max abs and max rel error, and decide
-//      how relative error should behave when the reference value is ~0.
-//   3. Compute wte + wpe in C++ and EXPECT the errors under a tolerance.
 
 TEST(HelloReference, WpeAndWteSums) {
     if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
@@ -256,7 +254,7 @@ TEST(LinearLayer, LinearLayerMatchesRef) {
 
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
     SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
-    auto C = load_config(GOOD_CONFIG_PATH);
+    auto C = load_config(MODEL_CONFIG_PATH);
 
     const Tensor ref_attn_out =
         Tensor(ref.get_tensor("h.0.c_attn")); // {1, 5, 2304}
@@ -293,6 +291,86 @@ TEST(LinearLayer, LinearLayerMatchesRef) {
         for (std::size_t j = 0; j < C.qkv_dim(); ++j) {
             max_err = std::max(max_err, std::abs(ref_attn[t * C.qkv_dim() + j] -
                                                  linear_out(t, j)));
+        }
+    }
+    EXPECT_LT(max_err, 1e-4f);
+}
+
+TEST(AttentionLayer, AttentionLayerMatchesRef) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    auto C = load_config(MODEL_CONFIG_PATH);
+
+    const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+    const auto n_tokens = tokens.size();
+
+    // Quick assertion for qkv attention dims
+    ASSERT_EQ(ref.get_tensor("h.0.attn_out").shape,
+              (std::vector<std::size_t>{1, n_tokens, C.n_embd}));
+
+    const auto wte = Tensor(model.get_tensor("wte.weight"));
+    const auto wpe = Tensor(model.get_tensor("wpe.weight"));
+    const auto ln_1_w = Tensor(model.get_tensor("h.0.ln_1.weight"));
+    const auto ln_1_b = Tensor(model.get_tensor("h.0.ln_1.bias"));
+    const auto attn_w =
+        Tensor(model.get_tensor("h.0.attn.c_attn.weight")); // [768, 2304]
+    const auto attn_b =
+        Tensor(model.get_tensor("h.0.attn.c_attn.bias")); // [2304]
+    const auto attn_proj_w = Tensor(model.get_tensor("h.0.attn.c_proj.weight"));
+    const auto attn_proj_b = Tensor(model.get_tensor("h.0.attn.c_proj.bias"));
+
+    auto embeds = embedding(wte, wpe, tokens);
+    auto ln = layer_norm(embeds, ln_1_w, ln_1_b);
+    auto qkv = linear(ln, attn_w, attn_b);
+    auto heads = attention(qkv, C);
+    auto out = linear(heads, attn_proj_w, attn_proj_b);
+
+    // Equality checks between linear_out and ref_attn_out
+    const auto ref_attn = to_vector<float>(ref.get_tensor("h.0.attn_out"));
+    float max_err = 0.0f;
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        for (std::size_t j = 0; j < C.n_embd; ++j) {
+            max_err = std::max(
+                max_err, std::abs(ref_attn[t * C.n_embd + j] - out(t, j)));
+        }
+    }
+    EXPECT_LT(max_err, 1e-4f);
+}
+TEST(MLPLayer, MLPMatchesRef) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const auto C = load_config(MODEL_CONFIG_PATH);
+    const auto W = load_gpt2(model, C);
+    const auto &b = W.h[0];
+
+    const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+    const auto n_tokens = tokens.size();
+
+    const auto ref_view = ref.get_tensor("h.0.mlp_out");
+    ASSERT_EQ(ref_view.shape,
+              (std::vector<std::size_t>{1, n_tokens, C.n_embd}));
+    const auto ref_mlp = to_vector<float>(ref_view);
+
+    // MLP input is ln_2 of the residual stream after attention
+    const auto embeds = embedding(W.wte, W.wpe, tokens);
+    const auto qkv =
+        linear(layer_norm(embeds, b.ln_1_w, b.ln_1_b), b.attn_w, b.attn_b);
+    const auto attn = linear(attention(qkv, C), b.attn_proj_w, b.attn_proj_b);
+    const auto x = embeds + attn;
+    const auto out = MLP(layer_norm(x, b.ln_2_w, b.ln_2_b), b.mlp_fc_w,
+                         b.mlp_fc_b, b.mlp_proj_w, b.mlp_proj_b);
+
+    float max_err = 0.0f;
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        for (std::size_t j = 0; j < C.n_embd; ++j) {
+            max_err = std::max(max_err,
+                               std::abs(ref_mlp[t * C.n_embd + j] - out(t, j)));
         }
     }
     EXPECT_LT(max_err, 1e-4f);

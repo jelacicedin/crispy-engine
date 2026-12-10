@@ -126,6 +126,19 @@ export class Tensor {
                     off_out + i * out.strides_[dim]);
         }
     }
+    template <std::invocable<float> F>
+    static void map_rec(const Tensor &x, Tensor &out, const F &f,
+                        const std::size_t dim, const std::size_t off_x,
+                        const std::size_t off_out) {
+        if (dim == x.shape_.size()) { // all indices fixed: one element
+            out.storage_->data[off_out] = f(x.storage_->data[off_x]);
+            return;
+        }
+        for (std::size_t i = 0; i < x.shape_[dim]; ++i) {
+            map_rec(x, out, f, dim + 1, off_x + i * x.strides_[dim],
+                    off_out + i * out.strides_[dim]);
+        }
+    }
 
     bool is_contiguous() const {
         if (this->strides_ == contiguous_strides(this->shape())) {
@@ -191,6 +204,20 @@ public:
         storage_ = std::make_shared<Storage>();
         storage_->data.resize(n);
         std::memcpy(storage_->data.data(), view.data.data(), view.data.size());
+    }
+
+    template <std::invocable<float> F> Tensor map(F f) const {
+        Tensor out(shape_);
+        if (this->is_contiguous()) {
+            // Simple flat walk over numel
+            for (std::size_t k = 0; k < numel(shape_); ++k) {
+                out.storage_->data[out.offset_ + k] =
+                    f(storage_->data[offset_ + k]);
+            }
+        } else {
+            map_rec(*this, out, f, 0, offset_, out.offset_);
+        }
+        return out;
     }
 
     // allocates numel(shape) floats
