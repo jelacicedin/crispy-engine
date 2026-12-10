@@ -50,6 +50,7 @@ numel(const std::vector<std::size_t> &shape) // {2,3,4} -> 24, {} -> 1
     return std::accumulate(shape.begin(), shape.end(), std::size_t{1},
                            std::multiplies<>{});
 }
+
 export std::vector<std::size_t>
 contiguous_strides(const std::vector<std::size_t> &shape) {
     auto strides = std::vector{shape};
@@ -224,50 +225,94 @@ public:
         return ret_data;
     }
 
-    static bool is_contiguous(const Tensor &a) {
-        if (a.strides_ == contiguous_strides(a.shape_)) {
-            return true;
+    Tensor broadcast_to(const std::vector<std::size_t> &target) const {
+        if (target.size() < shape_.size()) {
+            throw std::invalid_argument{
+                std::format("Cannot broadcast {} to {}.", shape_, target)};
         }
-        return false;
+
+        const std::size_t lead = target.size() - shape_.size();
+        std::vector<std::size_t> new_strides(target.size(), 0);
+
+        for (std::size_t i = 0; i < target.size(); ++i) {
+            if (i < lead)
+                continue; // new leading dim: stride 0
+            const std::size_t j = i - lead;
+            if (shape_[j] == target[i]) {
+                new_strides[i] = strides_[j];
+            } else if (shape_[j] != 1) { // size 1 keeps stride 0
+                throw std::invalid_argument{
+                    std::format("Cannot broadcast {} to {}.", shape_, target)};
+            }
+        }
+
+        Tensor out = *this; // shares storage_
+        out.shape_ = target;
+        out.strides_ = std::move(new_strides);
+        return out;
     }
 
     // Friend operators for symmetric operations
     friend Tensor operator+(const Tensor &a, const Tensor &b) {
-        if (a.shape_ != b.shape_)
-            throw std::invalid_argument{
-                std::format("Incompatible shapes for a + b: {} and {}",
-                            a.shape_, b.shape_)};
-        Tensor out{a.shape_};
-        if (a.is_contiguous() && is_contiguous(b)) {
-            // Tensors are contiguous, use flat loop for sums
-            for (std::size_t i = 0; i < a.storage_->data.size(); ++i) {
-                out.storage_->data[i] =
-                    a.storage_->data[i] + b.storage_->data[i];
+        if (a.shape_ == b.shape_) {
+            Tensor out{a.shape_};
+            if (a.is_contiguous() && b.is_contiguous()) {
+                // Tensors are contiguous, use flat loop for sums
+                for (std::size_t i = 0; i < numel(a.shape()); ++i) {
+                    out.storage_->data[out.offset_ + i] =
+                        a.storage_->data[a.offset_ + i] +
+                        b.storage_->data[b.offset_ + i];
+                }
+            } else {
+                // One or more tensors not contiguous, need to do recursion
+                add_rec(a, b, out, 0, a.offset_, b.offset_, out.offset_);
             }
-        } else {
-            // Tensors are both not contiguous, need to do recursion
-            add_rec(a, b, out, 0, a.offset_, b.offset_, out.offset_);
+            return out;
         }
-        return out;
+
+        // Try broadcasting from the right, if that fails throw
+        try {
+            return a + b.broadcast_to(a.shape_);
+        } catch (std::exception &e) {
+            throw std::invalid_argument{std::format(
+                "Incompatible shapes for a + b: {} and {}. Error: {}", a.shape_,
+                b.shape_, e.what())};
+        }
     }
 
     friend Tensor operator-(const Tensor &a, const Tensor &b) {
-        if (a.shape_ != b.shape_)
-            throw std::invalid_argument{
-                std::format("Incompatible shapes for a + b: {} and {}",
-                            a.shape_, b.shape_)};
-        Tensor out{a.shape_};
-        if (a.is_contiguous() && is_contiguous(b)) {
-            // Tensors are contiguous, use flat loop for sums
-            for (std::size_t i = 0; i < a.storage_->data.size(); ++i) {
-                out.storage_->data[i] =
-                    a.storage_->data[i] - b.storage_->data[i];
+        if (a.shape_ == b.shape_) {
+            Tensor out{a.shape_};
+            if (a.is_contiguous() && b.is_contiguous()) {
+                // Tensors are contiguous, use flat loop for sums
+                for (std::size_t i = 0; i < numel(a.shape()); ++i) {
+                    out.storage_->data[out.offset_ + i] =
+                        a.storage_->data[a.offset_ + i] -
+                        b.storage_->data[b.offset_ + i];
+                }
+            } else {
+                // One or more tensors not contiguous, need to do recursion
+                sub_rec(a, b, out, 0, a.offset_, b.offset_, out.offset_);
             }
-        } else {
-            // Tensors are both not contiguous, need to do recursion
-            sub_rec(a, b, out, 0, a.offset_, b.offset_, out.offset_);
+            return out;
         }
-        return out;
+
+        // Try broadcasting from the right, if that fails throw
+        try {
+            return a - b.broadcast_to(a.shape_);
+        } catch (std::exception &e) {
+            throw std::invalid_argument{std::format(
+                "Incompatible shapes for a - b: {} and {}. Error: {}", a.shape_,
+                b.shape_, e.what())};
+        }
+    }
+
+    float sum() const {
+        float sum = 0;
+        for (const float i : this->storage_->data) {
+            sum += i;
+        }
+        return sum;
     }
 
     // 2D x 2D Matrix multiplication
@@ -305,6 +350,12 @@ public:
         }
 
         return out;
+    }
+
+    std::span<float> row_span(std::size_t row) {
+        return {this->storage_->data.data() + this->offset_ +
+                    row * this->strides_[0],
+                this->shape_[1]};
     }
 
     // TODO: for large tensors this must be improved to auto-shorten

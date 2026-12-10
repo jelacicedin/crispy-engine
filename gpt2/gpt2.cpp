@@ -114,17 +114,17 @@ export Tensor layer_norm(const Tensor &input, const Tensor &gamma,
         for (std::size_t c = 0; c < n_embed; ++c) {
             var += square(input(t, c) - mean_vec[t]);
         }
-        var = var / n_embed ;
+        var = var / n_embed;
         var_vec[t] = var;
     }
 
     auto norm_tensor = Tensor(input.shape());
     for (std::size_t t = 0; t < n_tokens; ++t) {
         auto rstd =
-            1.0f / std::sqrt(var_vec[t]+
-                            epsilon); // once per row: 1 sqrt, 1 division
+            1.0f /
+            std::sqrt(var_vec[t] + epsilon); // once per row: 1 sqrt, 1 division
         for (std::size_t c = 0; c < n_embed; ++c) {
-            norm_tensor(t,c) =
+            norm_tensor(t, c) =
                 (input(t, c) - mean_vec[t]) * rstd * gamma(c) + beta(c);
         }
     }
@@ -167,4 +167,15 @@ embedding(const Tensor &wte, const Tensor &wpe,
     }
 
     return embeds;
+}
+
+export Tensor linear(const Tensor &x, const Tensor &W) { return matmul(x, W); }
+
+export Tensor linear(const Tensor &x, const Tensor &W, const Tensor &b) {
+    if (b.shape().size() != 1 || b.shape()[0] != W.shape()[1]) {
+        throw std::invalid_argument{std::format(
+            "Bias tensor shape {} does not align with input shape {}",
+            b.shape(), x.shape())};
+    }
+    return matmul(x, W) + b;
 }

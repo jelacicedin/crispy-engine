@@ -159,7 +159,8 @@ TEST(HelloReference, LayerNormMatchesLn1) {
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
     SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
 
-    const TensorView ref_ln_view = ref.get_tensor("h.0.ln_1_out"); // {1, 5, 768}
+    const TensorView ref_ln_view =
+        ref.get_tensor("h.0.ln_1_out"); // {1, 5, 768}
     const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
     const auto ref_ln = to_vector<float>(ref_ln_view);
 
@@ -189,21 +190,28 @@ TEST(HelloReference, LayerNormMatchesLn1) {
 
 TEST(LayerNorm, NormalizesRow) {
     // mean 2.5, biased var 1.25
-    const Tensor x{std::vector<std::size_t>{1, 4}, std::vector<float>{1, 2, 3, 4}};
-    const Tensor gamma{std::vector<std::size_t>{4}, std::vector<float>{1, 1, 1, 1}};
-    const Tensor beta{std::vector<std::size_t>{4}, std::vector<float>{0, 0, 0, 0}};
+    const Tensor x{std::vector<std::size_t>{1, 4},
+                   std::vector<float>{1, 2, 3, 4}};
+    const Tensor gamma{std::vector<std::size_t>{4},
+                       std::vector<float>{1, 1, 1, 1}};
+    const Tensor beta{std::vector<std::size_t>{4},
+                      std::vector<float>{0, 0, 0, 0}};
 
     const auto out = layer_norm(x, gamma, beta);
     const float rstd = 1.0f / std::sqrt(1.25f + 1e-5f);
     for (std::size_t c = 0; c < 4; ++c) {
-        EXPECT_NEAR(out(0, c), (static_cast<float>(c + 1) - 2.5f) * rstd, 1e-6f);
+        EXPECT_NEAR(out(0, c), (static_cast<float>(c + 1) - 2.5f) * rstd,
+                    1e-6f);
     }
 }
 
 TEST(LayerNorm, AppliesGammaAndBeta) {
-    const Tensor x{std::vector<std::size_t>{1, 4}, std::vector<float>{1, 2, 3, 4}};
-    const Tensor gamma{std::vector<std::size_t>{4}, std::vector<float>{2, 2, 2, 2}};
-    const Tensor beta{std::vector<std::size_t>{4}, std::vector<float>{1, 1, 1, 1}};
+    const Tensor x{std::vector<std::size_t>{1, 4},
+                   std::vector<float>{1, 2, 3, 4}};
+    const Tensor gamma{std::vector<std::size_t>{4},
+                       std::vector<float>{2, 2, 2, 2}};
+    const Tensor beta{std::vector<std::size_t>{4},
+                      std::vector<float>{1, 1, 1, 1}};
 
     const auto out = layer_norm(x, gamma, beta);
     const float rstd = 1.0f / std::sqrt(1.25f + 1e-5f);
@@ -216,8 +224,10 @@ TEST(LayerNorm, AppliesGammaAndBeta) {
 TEST(LayerNorm, ConstantRowGivesBeta) {
     // var 0: epsilon keeps it finite, every value is 0 before the shift
     const Tensor x{std::vector<std::size_t>{1, 3}, std::vector<float>{7, 7, 7}};
-    const Tensor gamma{std::vector<std::size_t>{3}, std::vector<float>{5, 5, 5}};
-    const Tensor beta{std::vector<std::size_t>{3}, std::vector<float>{0.5f, -1, 2}};
+    const Tensor gamma{std::vector<std::size_t>{3},
+                       std::vector<float>{5, 5, 5}};
+    const Tensor beta{std::vector<std::size_t>{3},
+                      std::vector<float>{0.5f, -1, 2}};
 
     const auto out = layer_norm(x, gamma, beta);
     EXPECT_FLOAT_EQ(out(0, 0), 0.5f);
@@ -229,11 +239,61 @@ TEST(LayerNorm, RowsAreIndependent) {
     // second row is the first shifted by 100: same output
     const Tensor x{std::vector<std::size_t>{2, 4},
                    std::vector<float>{1, 2, 3, 4, 101, 102, 103, 104}};
-    const Tensor gamma{std::vector<std::size_t>{4}, std::vector<float>{1, 1, 1, 1}};
-    const Tensor beta{std::vector<std::size_t>{4}, std::vector<float>{0, 0, 0, 0}};
+    const Tensor gamma{std::vector<std::size_t>{4},
+                       std::vector<float>{1, 1, 1, 1}};
+    const Tensor beta{std::vector<std::size_t>{4},
+                      std::vector<float>{0, 0, 0, 0}};
 
     const auto out = layer_norm(x, gamma, beta);
     for (std::size_t c = 0; c < 4; ++c) {
         EXPECT_NEAR(out(0, c), out(1, c), 1e-5f);
     }
+}
+
+TEST(LinearLayer, LinearLayerMatchesRef) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    auto C = load_config(GOOD_CONFIG_PATH);
+
+    const Tensor ref_attn_out =
+        Tensor(ref.get_tensor("h.0.c_attn")); // {1, 5, 2304}
+    const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+    const auto n_tokens = tokens.size();
+
+    // Quick assertion for qkv attention dims
+    ASSERT_EQ(ref_attn_out.shape(),
+              (std::vector<std::size_t>{1, n_tokens, C.qkv_dim()}));
+
+    const auto wte = Tensor(model.get_tensor("wte.weight"));
+    const auto wpe = Tensor(model.get_tensor("wpe.weight"));
+    const auto ln_1_w = Tensor(model.get_tensor("h.0.ln_1.weight"));
+    const auto ln_1_b = Tensor(model.get_tensor("h.0.ln_1.bias"));
+    const auto attn_w =
+        Tensor(model.get_tensor("h.0.attn.c_attn.weight")); // [768, 2304]
+    const auto attn_b =
+        Tensor(model.get_tensor("h.0.attn.c_attn.bias")); // [2304]
+
+    auto n_dim = wte.shape()[1];
+
+    // QKV attention dims check
+    ASSERT_EQ(attn_w.shape(), (std::vector{n_dim, C.qkv_dim()}));
+    ASSERT_EQ(attn_b.shape(), (std::vector{C.qkv_dim()}));
+
+    auto embeds = embedding(wte, wpe, tokens);
+    auto ln = layer_norm(embeds, ln_1_w, ln_1_b);
+    auto linear_out = linear(ln, attn_w, attn_b);
+
+    // Equality checks between linear_out and ref_attn_out
+    const auto ref_attn = to_vector<float>(ref.get_tensor("h.0.c_attn"));
+    float max_err = 0.0f;
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        for (std::size_t j = 0; j < C.qkv_dim(); ++j) {
+            max_err = std::max(max_err, std::abs(ref_attn[t * C.qkv_dim() + j] -
+                                                 linear_out(t, j)));
+        }
+    }
+    EXPECT_LT(max_err, 1e-4f);
 }
