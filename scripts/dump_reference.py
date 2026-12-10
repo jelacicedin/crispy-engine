@@ -54,6 +54,7 @@ def main():
         block.attn.register_forward_hook(save(f"h.{i}.attn_out"))
         block.mlp.register_forward_hook(save(f"h.{i}.mlp_out"))
         block.register_forward_hook(save(f"h.{i}.out"))
+        block.attn.c_attn.register_forward_hook(save(f"h.{i}.c_attn"))
 
     # Find test sentence
     prompts = json.loads((ROOT / "testdata" / "prompts.json").read_text())

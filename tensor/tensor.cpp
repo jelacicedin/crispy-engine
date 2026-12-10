@@ -133,6 +133,22 @@ export class Tensor {
         return false;
     }
 
+    // Take a float and a span and multiply the span with the float
+    static void mult_float_span(const std::span<const float> input_span,
+                                const std::span<float> output_span,
+                                const float A) {
+        for (std::size_t k = 0; k < input_span.size(); ++k) {
+            output_span[k] += A * input_span[k];
+        }
+    }
+
+    static std::span<float> get_row_span(const std::size_t row,
+                                         const Tensor &matrix) {
+        return {matrix.storage_->data.data() + matrix.offset_ +
+                    row * matrix.strides_[0],
+                matrix.shape_[1]};
+    }
+
 public:
     explicit Tensor(const std::vector<std::size_t> &shape)
         : shape_(shape), strides_(contiguous_strides(shape)) {
@@ -149,10 +165,7 @@ public:
     explicit Tensor(const std::vector<std::size_t> &shape,
                     std::vector<float> vals)
         : shape_(shape), strides_(contiguous_strides(shape)) {
-        const std::size_t multi = std::accumulate(
-            std::begin(shape), std::end(shape), static_cast<std::size_t>(1),
-            std::multiplies<std::size_t>());
-        if (multi != vals.size()) {
+        if (numel(shape) != vals.size()) {
             throw std::runtime_error(
                 std::format("Specified vector could not be converted into "
                             "tensor of dimensions {}",
@@ -254,6 +267,43 @@ public:
             // Tensors are both not contiguous, need to do recursion
             sub_rec(a, b, out, 0, a.offset_, b.offset_, out.offset_);
         }
+        return out;
+    }
+
+    // 2D x 2D Matrix multiplication
+    friend Tensor matmul(const Tensor &a, const Tensor &b) {
+        // Shape congruency checks
+        // We have vector x matrix, matrix x matrix, matrix x vector.
+        // All three must be supported.
+        // We will NOT be doing any implicit transposing here.
+        if (a.shape_.size() != 2 || b.shape_.size() != 2) {
+            throw std::invalid_argument{
+                "Objects must be two-dimensional for matrix multiplication"};
+        }
+
+        // Right now only contiguous data is supported
+        if (!a.is_contiguous() || !b.is_contiguous()) {
+            throw std::invalid_argument{"Objects must be contiguous."};
+        }
+
+        if (a.shape_[1] != b.shape_[0]) {
+            throw std::invalid_argument{
+                std::format("Could not multiply tensors with dims : {} and {}.",
+                            a.shape_, b.shape_)};
+        }
+
+        // Matrices are congruent, reserve data
+        auto out = zeros(std::vector{a.shape_[0], b.shape_[1]});
+
+        // i k j multiplication by using spans
+        for (std::size_t i = 0; i < a.shape_[0]; ++i) {
+            for (std::size_t k = 0; k < b.shape_[0]; ++k) {
+                auto b_row_k = get_row_span(k, b);
+                const auto out_row_i = get_row_span(i, out);
+                mult_float_span(b_row_k, out_row_i, a(i, k));
+            }
+        }
+
         return out;
     }
 
