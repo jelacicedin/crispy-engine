@@ -12,6 +12,7 @@ import safetensors;
 import tensor;
 import ops;
 import gpt2;
+import tokenizer;
 
 namespace {
 
@@ -411,4 +412,32 @@ TEST(FullForwardLogits, LogitsMatchRef) {
         std::span(ref_logits).subspan((n_tokens - 1) * C.n_vocab, C.n_vocab));
     auto model_next_token = argmax(model_logits.get_row_span(n_tokens - 1));
     EXPECT_EQ(ref_next_token, model_next_token);
+}
+TEST(Generation, GreedyMatchesRef) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const auto C = load_config(MODEL_CONFIG_PATH);
+    const auto W = load_gpt2(model, C);
+    const GPT2Tokenizer tok{VOCAB_PATH, MERGES_PATH, C.n_vocab};
+
+    // prompt + 10 greedy tokens from HF generate(do_sample=False)
+    const auto expected = to_vector<std::int32_t>(ref.get_tensor("generated"));
+    auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+    ASSERT_LT(tokens.size(), expected.size());
+
+    // Greedy loop: full forward each step, argmax of the last row, append
+    while (tokens.size() < expected.size()) {
+        const auto logits = forward(tokens, W, C);
+        tokens.push_back(argmax(logits.get_row_span(tokens.size() - 1)));
+    }
+
+    std::printf(
+        std::format("Got: {} and expected: {}", tok.decode(tokens), tok.decode(expected)).c_str());
+
+            EXPECT_EQ(tokens, expected)
+        << "  got:      " << tok.decode(tokens)
+        << "\n  expected: " << tok.decode(expected);
 }
