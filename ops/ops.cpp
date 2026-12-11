@@ -114,6 +114,10 @@ export Tensor gelu(const Tensor &x) {
 }
 
 export std::int32_t argmax(const std::span<const float> logit) {
+    if (logit.empty()) {
+        throw std::invalid_argument{
+            std::format("Invoked argmax on empty span.")};
+    }
     const auto it = std::ranges::max_element(logit.begin(), logit.end());
     return std::distance(logit.begin(), it);
 }

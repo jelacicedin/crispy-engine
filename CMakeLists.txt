@@ -16,6 +16,7 @@ add_subdirectory(tensor)
 add_subdirectory(ops)
 add_subdirectory(tensor-loading)
 add_subdirectory(gpt2)
+add_subdirectory(tokenization)
 
 # Testing suite Google Test
 include(FetchContent)
