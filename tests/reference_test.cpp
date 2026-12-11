@@ -375,3 +375,40 @@ TEST(MLPLayer, MLPMatchesRef) {
     }
     EXPECT_LT(max_err, 1e-4f);
 }
+
+TEST(FullForwardLogits, LogitsMatchRef) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
+    const auto C = load_config(MODEL_CONFIG_PATH);
+    const auto W = load_gpt2(model, C);
+    const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+    const auto n_tokens = tokens.size();
+    auto model_logits = forward(std::span(tokens.begin(), tokens.end()), W, C);
+    auto ref_logits_view = ref.get_tensor("logits");
+    auto ref_logits = to_vector<float>(ref_logits_view);
+
+    float max_err = 0.0f;
+    for (std::size_t t = 0; t < n_tokens; ++t) {
+        for (std::size_t j = 0; j < C.n_vocab; ++j) {
+            max_err = std::max(max_err, std::abs(ref_logits[t * C.n_vocab + j] -
+                                                 model_logits(t, j)));
+        }
+    }
+
+    float max_abs_ref = 0;
+    for (std::size_t i = 0; i < ref_logits.size(); ++i) {
+        max_abs_ref = std::max(max_abs_ref, std::abs(ref_logits[i]));
+    }
+
+    auto relative_tolerance = max_err / max_abs_ref;
+    EXPECT_LT(relative_tolerance, 1e-5f);
+
+    // Greedy decoding test
+    auto ref_next_token = argmax(
+        std::span(ref_logits).subspan((n_tokens - 1) * C.n_vocab, C.n_vocab));
+    auto model_next_token = argmax(model_logits.get_row_span(n_tokens - 1));
+    EXPECT_EQ(ref_next_token, model_next_token);
+}

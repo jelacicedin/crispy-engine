@@ -147,6 +147,14 @@ export class Tensor {
         return false;
     }
 
+    bool is_contiguous_transposed() const {
+        if (this->strides_ ==
+            std::vector{static_cast<std::size_t>(1), this->shape_[0]}) {
+            return true;
+        }
+        return false;
+    }
+
     // Take a float and a span and multiply the span with the float
     static void mult_float_span(const std::span<const float> input_span,
                                 const std::span<float> output_span,
@@ -158,9 +166,40 @@ export class Tensor {
 
     static std::span<float> get_row_span(const std::size_t row,
                                          const Tensor &matrix) {
+        if (!matrix.is_contiguous()) {
+            throw std::invalid_argument{
+                std::format("Calculating row spans supported only for "
+                            "contiguous matrices.")};
+        }
         return {matrix.storage_->data.data() + matrix.offset_ +
                     row * matrix.strides_[0],
                 matrix.shape_[1]};
+    }
+    static std::span<float> get_column_span(const std::size_t column,
+                                            const Tensor &matrix) {
+        if (!matrix.is_contiguous_transposed()) {
+            throw std::invalid_argument{
+                std::format("Calculating column spans supported only for "
+                            "transposed contiguous matrices.")};
+        }
+        return {matrix.storage_->data.data() + matrix.offset_ +
+                    column * matrix.strides_[1],
+                matrix.shape_[0]};
+    }
+
+    static float span_dot_product(const std::span<const float> a,
+                                  const std::span<const float> b) {
+        if (a.size() != b.size()) {
+            throw std::invalid_argument{
+                std::format("Could not get dot product of spans with sizes a: "
+                            "{} and b: {}",
+                            a.size(), b.size())};
+        }
+        float accumul = 0.0f;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            accumul += a[i] * b[i];
+        }
+        return accumul;
     }
 
 public:
@@ -352,37 +391,67 @@ public:
             throw std::invalid_argument{
                 "Objects must be two-dimensional for matrix multiplication"};
         }
-
-        // Right now only contiguous data is supported
-        if (!a.is_contiguous() || !b.is_contiguous()) {
-            throw std::invalid_argument{"Objects must be contiguous."};
-        }
-
         if (a.shape_[1] != b.shape_[0]) {
             throw std::invalid_argument{
                 std::format("Could not multiply tensors with dims : {} and {}.",
                             a.shape_, b.shape_)};
         }
+        // There are three cases
+        // Either both a and b are contiguous,
+        // or a is contiguous and b is contiguous transposed
+        // or neither is contiguous (slowest case)
 
-        // Matrices are congruent, reserve data
+        // Matrices are congruent for multiplication, reserve data
         auto out = zeros(std::vector{a.shape_[0], b.shape_[1]});
 
-        // i k j multiplication by using spans
-        for (std::size_t i = 0; i < a.shape_[0]; ++i) {
-            for (std::size_t k = 0; k < b.shape_[0]; ++k) {
-                auto b_row_k = get_row_span(k, b);
-                const auto out_row_i = get_row_span(i, out);
-                mult_float_span(b_row_k, out_row_i, a(i, k));
+        if (a.is_contiguous() && b.is_contiguous()) {
+            // i k j multiplication by using spans
+            for (std::size_t i = 0; i < a.shape_[0]; ++i) {
+                for (std::size_t k = 0; k < b.shape_[0]; ++k) {
+                    auto b_row_k = get_row_span(k, b);
+                    const auto out_row_i = get_row_span(i, out);
+                    mult_float_span(b_row_k, out_row_i, a(i, k));
+                }
+            }
+        } else if (a.is_contiguous() && b.is_contiguous_transposed()) {
+            // i j k multiplication by using spans
+            for (std::size_t i = 0; i < a.shape_[0]; ++i) {
+                for (std::size_t j = 0; j < b.shape_[1]; ++j) {
+                    auto a_span = get_row_span(i, a);
+                    auto b_span = get_column_span(j, b);
+                    out(i, j) = span_dot_product(a_span, b_span);
+                }
+            }
+        } else {
+            // slow i j k multiplication
+            for (std::size_t i = 0; i < a.shape_[0]; ++i) {
+                for (std::size_t j = 0; j < b.shape_[1]; ++j) {
+                    float sum = 0.0f;
+                    for (std::size_t k = 0; k < a.shape_[1]; ++k) {
+                        sum += a(i, k) * b(k, j);
+                    }
+                    out(i, j) = sum;
+                }
             }
         }
-
         return out;
     }
 
-    std::span<float> row_span(std::size_t row) {
-        return {this->storage_->data.data() + this->offset_ +
-                    row * this->strides_[0],
-                this->shape_[1]};
+    Tensor transpose() const {
+        if (shape_.size() != 2) {
+            throw std::invalid_argument{
+                std::format("Transposing supported only for 2D matrices. You "
+                            "passed matrix with shape {}.",
+                            shape_)};
+        }
+        Tensor out = *this; // shares storage_
+        std::swap(out.shape_[0], out.shape_[1]);
+        std::swap(out.strides_[0], out.strides_[1]);
+        return out;
+    }
+
+    std::span<float> get_row_span(std::size_t i) const {
+        return get_row_span(i, *this);
     }
 
     // TODO: for large tensors this must be improved to auto-shorten

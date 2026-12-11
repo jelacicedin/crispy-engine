@@ -183,3 +183,33 @@ export Tensor MLP(const Tensor &x, const Tensor &mlp_fc_w,
 
     return out;
 }
+
+export Tensor block(const Tensor &x, const Block &bl, const GPT2Config &C) {
+    // Effectively multihead causal attention (fused for gpt2)
+    auto out = x + linear(attention(linear(layer_norm(x, bl.ln_1_w, bl.ln_1_b),
+                                           bl.attn_w, bl.attn_b),
+                                    C),
+                          bl.attn_proj_w, bl.attn_proj_b);
+    out = out + MLP(layer_norm(out, bl.ln_2_w, bl.ln_2_b), bl.mlp_fc_w,
+                    bl.mlp_fc_b, bl.mlp_proj_w, bl.mlp_proj_b);
+    return out;
+}
+
+export Tensor logits(const Tensor &x, const Tensor &wte) {
+    return matmul(x, wte.transpose());
+}
+
+export Tensor forward(const std::span<const std::int32_t> &tokens,
+                      const GPT2Weights &W, const GPT2Config &C) {
+    // Embedding token dict and token position
+    auto x = embedding(W.wte, W.wpe, tokens);
+
+    // Pass through the blocks
+    for (std::size_t i = 0; i < C.n_layer; ++i) {
+        x = block(x, W.h[i], C);
+    }
+
+    // Projection back to vocabulary dims [T, n_vocab]
+    x = layer_norm(x, W.ln_f_w, W.ln_f_b);
+    return logits(x, W.wte);
+}
