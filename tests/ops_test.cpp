@@ -127,3 +127,71 @@ TEST(Gelu, TensorDoesNotModifyInput) {
     EXPECT_FLOAT_EQ(x(0), -1.0f);
     EXPECT_FLOAT_EQ(x(1), 1.0f);
 }
+
+// Sampler: hand-made logits, fixed seeds, no model needed.
+namespace {
+const std::vector<float> kLogits{1.0f, 3.0f, 2.0f, 0.5f}; // argmax = 1
+} // namespace
+
+TEST(Sampler, ZeroTemperatureIsGreedy) {
+    Sampler s{SamplingParams{.temperature = 0.0f}, 1};
+    for (int i = 0; i < 20; ++i)
+        EXPECT_EQ(s.sample(kLogits), 1);
+}
+
+TEST(Sampler, TopKOneIsGreedy) {
+    Sampler s{SamplingParams{.temperature = 5.0f, .top_k = 1, .top_p = 1.0f,
+                             .repetition_penalty = 1.0f},
+              123};
+    for (int i = 0; i < 20; ++i)
+        EXPECT_EQ(s.sample(kLogits), 1);
+}
+
+TEST(Sampler, TinyTopPKeepsOnlyTheBest) {
+    Sampler s{SamplingParams{.temperature = 1.0f, .top_k = 0, .top_p = 1e-6f,
+                             .repetition_penalty = 1.0f},
+              7};
+    for (int i = 0; i < 20; ++i)
+        EXPECT_EQ(s.sample(kLogits), 1);
+}
+
+TEST(Sampler, TopKNeverPicksOutsideTheK) {
+    // k = 2 keeps ids 1 and 2 only
+    Sampler s{SamplingParams{.temperature = 10.0f, .top_k = 2, .top_p = 1.0f,
+                             .repetition_penalty = 1.0f},
+              99};
+    for (int i = 0; i < 200; ++i) {
+        const auto id = s.sample(kLogits);
+        EXPECT_TRUE(id == 1 || id == 2) << id;
+    }
+}
+
+TEST(Sampler, SameSeedSameSequence) {
+    const SamplingParams p{.temperature = 1.0f, .top_k = 0, .top_p = 1.0f};
+    Sampler a{p, 42}, b{p, 42};
+    for (int i = 0; i < 50; ++i)
+        EXPECT_EQ(a.sample(kLogits), b.sample(kLogits));
+}
+
+TEST(Sampler, RepetitionPenaltyDemotesSeenToken) {
+    // 1 (3.0) beats 2 (2.0) until 1 is penalized: 3.0 / 2 = 1.5 < 2.0
+    const std::vector<std::int32_t> history{1};
+    Sampler s{SamplingParams{.temperature = 1.0f, .top_k = 1, .top_p = 1.0f,
+                             .repetition_penalty = 2.0f},
+              0};
+    EXPECT_EQ(s.sample(kLogits, history), 2);
+}
+
+TEST(Sampler, PenaltyExemptTokenIsNotPenalized) {
+    const std::vector<std::int32_t> history{1};
+    Sampler s{SamplingParams{.temperature = 1.0f, .top_k = 1, .top_p = 1.0f,
+                             .repetition_penalty = 2.0f,
+                             .penalty_exempt = {1}},
+              0};
+    EXPECT_EQ(s.sample(kLogits, history), 1);
+}
+
+TEST(Sampler, EmptyLogitsThrow) {
+    Sampler s{SamplingParams{}, 0};
+    EXPECT_THROW(s.sample(std::span<const float>{}), std::invalid_argument);
+}

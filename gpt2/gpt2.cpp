@@ -235,7 +235,7 @@ public:
         const auto C = load_gpt2_config(model_dir / "config.json");
         SafeTensorsLoader loader =
             SafeTensorsLoader(model_dir / "model.safetensors");
-        const auto W = load_gpt2_weights(loader, C);
+        auto W = load_gpt2_weights(loader, C); // not const: const can't be moved from
         return GPT2{C, std::move(W)};
     }
 
@@ -254,9 +254,14 @@ public:
         return logits(x, W_.wte);
     }
 
-    // Forward using KV cache, prefill + decode
+    // Forward using KV cache, prefill + decode.
+    // tokens: only the NEW tokens (positions cache.pos..cache.pos+n-1).
+    // Returns [1, n_vocab]: logits after the last new token only.
     Tensor forward(const std::span<const std::int32_t> tokens,
                    KVCache &cache) const {
+        if (tokens.empty()) {
+            throw std::invalid_argument{"cached forward needs at least one token"};
+        }
         const std::size_t embedding_dim = C_.n_embd;
         const std::size_t head_embedding_dim = C_.head_dim();
         const std::size_t n_new = tokens.size();
@@ -291,7 +296,7 @@ public:
 
             for (std::size_t t = 0; t < n_new; ++t) {
                 for (std::size_t h = 0; h < C_.n_head; ++h) {
-                    for (std::size_t s = 0; s <= n_new + cache.pos; ++s) {
+                    for (std::size_t s = 0; s <= t + cache.pos; ++s) {
                         float dot = 0.0f;
                         for (std::size_t d = 0; d < head_embedding_dim; ++d)
                             dot += qkv(t, h * head_embedding_dim + d) *
@@ -301,7 +306,7 @@ public:
                     softmax(std::span{probs}.first(cache.pos + t + 1));
                     for (std::size_t d = 0; d < head_embedding_dim; ++d) {
                         float acc = 0.0f;
-                        for (std::size_t s = 0; s <= n_new + cache.pos; ++s)
+                        for (std::size_t s = 0; s <= t + cache.pos; ++s)
                             acc += probs[s] *
                                    cache.v[l](s, h * head_embedding_dim + d);
                         fused_attn_out(t, h * head_embedding_dim + d) = acc;

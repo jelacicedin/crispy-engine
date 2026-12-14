@@ -439,3 +439,62 @@ TEST(Generation, GreedyMatchesRef) {
     EXPECT_EQ(tokens, expected) << "  got:      " << tok.decode(tokens)
                                 << "\n  expected: " << tok.decode(expected);
 }
+
+TEST(Generation, KVCacheGreedy) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    const auto model = GPT2::load(GPT2_DIR);
+    const auto C = model.config();
+    const GPT2Tokenizer tok{VOCAB_PATH, MERGES_PATH, C.n_vocab};
+    KVCache cache = KVCache(model.config());
+    // prompt + 10 greedy tokens from HF generate(do_sample=False)
+    auto tokens_slow = std::vector<std::int32_t>{ 15496, 11, 616, 1438, 318, 1757, 13, 314, 1101, 257, 6260, 11, 290, 314, 1101 };
+    auto tokens_cache = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+    std::size_t num_gen_tokens = tokens_slow.size();
+
+    // Greedy loop: full forward each step, argmax of the last row, append
+
+    auto logits_cache = model.forward(tokens_cache, cache); // Prefill
+    while (tokens_cache.size() < num_gen_tokens) {
+        tokens_cache.push_back(
+            argmax(logits_cache.get_row_span(0)));
+        logits_cache = model.forward(std::span{tokens_cache}.last(1), cache);  // decode
+    }
+
+    std::printf(std::format("Got:[ {} ] and expected:[ {} ]",
+                            tok.decode(tokens_cache), tok.decode(tokens_slow))
+                    .c_str());
+
+    EXPECT_EQ(tokens_cache, tokens_slow)
+        << "  got:      " << tok.decode(tokens_cache)
+        << "\n  expected: " << tok.decode(tokens_slow);
+}
+
+// Prefill through the cache must give the same logits as the last row of the
+// uncached forward. Stricter than comparing argmax tokens.
+TEST(Generation, PrefillMatchesUncached) {
+    if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
+        GTEST_SKIP() << "run scripts/dump_reference.py first";
+
+    SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
+    const auto model = GPT2::load(GPT2_DIR);
+    const auto C = model.config();
+    KVCache cache{C};
+    const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
+
+    const auto fast_t = model.forward(tokens, cache); // [1, n_vocab]
+    ASSERT_EQ(fast_t.shape(), (std::vector<std::size_t>{1, C.n_vocab}));
+    EXPECT_EQ(cache.pos, tokens.size());
+
+    const auto slow_t = model.forward(tokens); // [T, n_vocab]
+    const auto fast = fast_t.get_row_span(0);
+    const auto slow = slow_t.get_row_span(tokens.size() - 1);
+    float max_err = 0.0f, max_abs = 0.0f;
+    for (std::size_t v = 0; v < C.n_vocab; ++v) {
+        max_err = std::max(max_err, std::abs(fast[v] - slow[v]));
+        max_abs = std::max(max_abs, std::abs(slow[v]));
+    }
+    EXPECT_LT(max_err / max_abs, 1e-5f);
+}

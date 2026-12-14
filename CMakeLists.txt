@@ -17,7 +17,8 @@ add_subdirectory(ops)
 add_subdirectory(tensor-loading)
 add_subdirectory(gpt2)
 add_subdirectory(tokenization)
-add_subdirectory(demo) # throwaway demo
+add_subdirectory(inference)
+add_subdirectory(apps/crispy)
 
 # Testing suite Google Test
 include(FetchContent)
