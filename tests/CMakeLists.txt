@@ -17,6 +17,7 @@ target_compile_definitions(crispy_tests PRIVATE BAD_CONFIG_FLOAT_PATH="${PROJECT
 target_compile_definitions(crispy_tests PRIVATE BAD_CONFIG_MISSING_VALUE_PATH="${PROJECT_SOURCE_DIR}/testdata/bad_config_missing_value.json")
 target_compile_definitions(crispy_tests PRIVATE BAD_CONFIG_NEGATIVE_PATH="${PROJECT_SOURCE_DIR}/testdata/bad_config_neg_value.json")
 target_compile_definitions(crispy_tests PRIVATE BAD_CONFIG_STRING_PATH="${PROJECT_SOURCE_DIR}/testdata/bad_config_string.json")
+target_compile_definitions(crispy_tests PRIVATE GPT2_DIR="${PROJECT_SOURCE_DIR}/models/gpt2")
 
 include(GoogleTest)
 gtest_discover_tests(crispy_tests)

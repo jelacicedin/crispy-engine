@@ -71,7 +71,7 @@ def main():
             h.remove()
         # Greedy continuation of the same prompt: prompt + 10 new tokens
         out = pytorch_model.generate(torch.tensor([test_input_tokens]),
-                                     max_new_tokens=10, do_sample=False,
+                                     max_new_tokens=20, do_sample=False,
                                      pad_token_id=50256)
     dumps["logits"] = logits.numpy()
     dumps["generated"] = out[0].numpy().astype(np.int32)

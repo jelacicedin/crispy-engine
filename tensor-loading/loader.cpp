@@ -44,7 +44,7 @@ struct TensorInfo {
 
 export class SafeTensorsLoader {
     std::vector<std::byte> tensor_bytes_container_;
-    std::string filepath_;
+    std::filesystem::path filepath_;
     std::uint64_t header_len_ = 0;
     std::streamsize total_len_ = 0;
     std::streamsize tensors_data_len_ = 0;
@@ -55,11 +55,11 @@ export class SafeTensorsLoader {
     nlohmann::json header_ = __null;
 
 public:
-    explicit SafeTensorsLoader(std::string filepath,
+    explicit SafeTensorsLoader(const std::filesystem::path &filepath,
                                const int json_indent_level = 2,
                                const bool print_header = false,
                                const bool print_diag = false)
-        : filepath_{std::move(filepath)}, json_indent_level_{json_indent_level},
+        : filepath_{filepath}, json_indent_level_{json_indent_level},
           print_header_{print_header}, print_diag_{print_diag} {
         this->loadTensors();
     }
@@ -67,7 +67,8 @@ public:
         std::ifstream f(filepath_, std::ios::binary);
         try {
             if (!f.good()) {
-                throw std::runtime_error{"Cannot open file: " + filepath_};
+                throw std::runtime_error{
+                    std::format("Cannot open file: {}.", filepath_.string())};
             }
 
             // Total tensor file byte length
@@ -146,8 +147,8 @@ public:
             if (f.gcount() != tensors_data_len_)
                 throw std::runtime_error{"Truncated tensor data"};
         } catch (std::exception &e) {
-            std::throw_with_nested(
-                std::runtime_error{"Cannot read file: " + filepath_});
+            std::throw_with_nested(std::runtime_error{
+                std::format("Cannot read file: {}.", filepath_.string())});
         }
     }
     TensorView get_tensor(const std::string &name) const {

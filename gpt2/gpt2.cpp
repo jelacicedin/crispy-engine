@@ -23,7 +23,7 @@ export struct GPT2Config {
 };
 
 // Load parameters from config.json in the model file
-export GPT2Config load_config(const std::filesystem::path &path) {
+export GPT2Config load_gpt2_config(const std::filesystem::path &path) {
     std::ifstream f(path);
 
     if (!f.is_open()) {
@@ -61,8 +61,8 @@ struct GPT2Weights {
     Tensor ln_f_w, ln_f_b;
 };
 
-export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
-                             const GPT2Config &gpt2_config) {
+export GPT2Weights load_gpt2_weights(const SafeTensorsLoader &loader,
+                                     const GPT2Config &gpt2_config) {
     // Architecturally dependent on GPT2 itself
     GPT2Weights weights{.wte = Tensor(loader.get_tensor("wte.weight")),
                         .wpe = Tensor(loader.get_tensor("wpe.weight")),
@@ -93,14 +93,15 @@ export GPT2Weights load_gpt2(const SafeTensorsLoader &loader,
 
 export Tensor
 embedding(const Tensor &wte, const Tensor &wpe,
-          const std::span<const std::int32_t>
-              tokens) { // Note: by convention, spans are passed by value, not
-                        // by reference, since they are already pointers
+          const std::span<const std::int32_t> tokens,
+          std::size_t start_pos =
+              0) { // Note: by convention, spans are passed by value, not
+                   // by reference, since they are already pointers
     const auto n_tokens = tokens.size();
-    if (const auto n_ctx = wpe.shape()[0]; n_tokens > n_ctx) {
+    if (const auto n_ctx = wpe.shape()[0]; n_tokens + start_pos > n_ctx) {
         throw std::runtime_error{std::format(
-            "Passed {} tokens, which is more than the context size {}",
-            n_tokens, n_ctx)};
+            "Passed {} + {} tokens, which is more than the context size {}",
+            n_tokens, start_pos, n_ctx)};
     }
 
     const auto n_embd = wte.shape()[1];
@@ -122,7 +123,7 @@ embedding(const Tensor &wte, const Tensor &wpe,
                 token, vocab_size)};
         }
         for (std::size_t c = 0; c < n_embd; ++c) {
-            embeds(t, c) = wte(token, c) + wpe(t, c);
+            embeds(t, c) = wte(token, c) + wpe(start_pos + t, c);
         }
     }
 
@@ -149,7 +150,7 @@ export Tensor attention(const Tensor &qkv, const GPT2Config &C) {
         const std::size_t v0 = 2 * E + h * D; // v columns
 
         for (std::size_t t = 0; t < T; ++t) {
-            // scores: s only goes up to t, that's the causal mask
+            // scores: s only goes up to t, lower triangular causal mask
             for (std::size_t s = 0; s <= t; ++s) {
                 float dot = 0.0f;
                 for (std::size_t d = 0; d < D; ++d) {
@@ -199,17 +200,137 @@ export Tensor logits(const Tensor &x, const Tensor &wte) {
     return matmul(x, wte.transpose());
 }
 
-export Tensor forward(const std::span<const std::int32_t> &tokens,
-                      const GPT2Weights &W, const GPT2Config &C) {
-    // Embedding token dict and token position
-    auto x = embedding(W.wte, W.wpe, tokens);
+// llama.cpp approach of passing state to model.forward
+export struct KVCache {
+    // preallocate [n_ctx, n_embd] k and v per layer
+    explicit KVCache(const GPT2Config &C) {
+        k.reserve(C.n_layer);
+        v.reserve(C.n_layer);
+        for (std::size_t c = 0; c < C.n_layer; ++c) {
+            // Directly call the Tensor constructor with emplace_back
+            k.emplace_back(std::vector{C.n_ctx, C.n_embd});
+            v.emplace_back(std::vector{C.n_ctx, C.n_embd});
+        }
+    }
+    std::size_t pos = 0;
+    std::vector<Tensor> k, v; // one per layer
+    void reset() { pos = 0; }
+};
 
-    // Pass through the blocks
-    for (std::size_t i = 0; i < C.n_layer; ++i) {
-        x = block(x, W.h[i], C);
+export class GPT2 {
+    GPT2Config C_;
+    GPT2Weights W_;
+    GPT2(const GPT2Config &C, GPT2Weights W) : C_{C}, W_{std::move(W)} {}
+
+
+public:
+    static GPT2
+    // config + weights
+    load(const std::filesystem::path &model_dir) {
+        if (!std::filesystem::exists(model_dir) ||
+            !std::filesystem::is_directory(model_dir)) {
+            throw std::invalid_argument{std::format(
+                "{} is an invalid model directory.", model_dir.string())};
+        }
+        const auto C = load_gpt2_config(model_dir / "config.json");
+        SafeTensorsLoader loader =
+            SafeTensorsLoader(model_dir / "model.safetensors");
+        const auto W = load_gpt2_weights(loader, C);
+        return GPT2{C, std::move(W)};
     }
 
-    // Projection back to vocabulary dims [T, n_vocab]
-    x = layer_norm(x, W.ln_f_w, W.ln_f_b);
-    return logits(x, W.wte);
-}
+    // Uncached forward, the slow one
+    Tensor forward(std::span<const std::int32_t> tokens) const {
+        // Embedding token dict and token position
+        auto x = embedding(W_.wte, W_.wpe, tokens);
+
+        // Pass through the blocks
+        for (std::size_t i = 0; i < C_.n_layer; ++i) {
+            x = block(x, W_.h[i], C_);
+        }
+
+        // Projection back to vocabulary dims [T, n_vocab]
+        x = layer_norm(x, W_.ln_f_w, W_.ln_f_b);
+        return logits(x, W_.wte);
+    }
+
+    // Forward using KV cache, prefill + decode
+    Tensor forward(const std::span<const std::int32_t> tokens,
+                   KVCache &cache) const {
+        const std::size_t embedding_dim = C_.n_embd;
+        const std::size_t head_embedding_dim = C_.head_dim();
+        const std::size_t n_new = tokens.size();
+
+        // Embedding the tokens with respect to the cache
+        auto x = embedding(W_.wte, W_.wpe, tokens,
+                           cache.pos); // [n_new, embedding_dim]
+
+        // Calculate qkv for cache and store it
+        for (std::size_t l = 0; l < C_.n_layer; ++l) {
+            const auto &block = W_.h[l];
+            const auto qkv =
+                linear(layer_norm(x, block.ln_1_w, block.ln_1_b), block.attn_w,
+                       block.attn_b); // [n_new, 3*embedding_dim]
+
+            for (std::size_t t = 0; t < n_new; ++t) {
+                // Remember the memory layout of fused qkv:  [q | k | v], hence
+                // embedding_dim and 2*embedding_dim
+                for (std::size_t e = 0; e < embedding_dim; ++e) {
+                    cache.k[l](cache.pos + t, e) = qkv(t, embedding_dim + e);
+                    cache.v[l](cache.pos + t, e) =
+                        qkv(t, 2 * embedding_dim + e);
+                }
+            }
+
+            // Attention
+            Tensor fused_attn_out =
+                Tensor(std::vector{n_new, embedding_dim}, 0.0f);
+            std::vector<float> probs(n_new + cache.pos);
+            const float scale =
+                1.0f / std::sqrt(static_cast<float>(head_embedding_dim));
+
+            for (std::size_t t = 0; t < n_new; ++t) {
+                for (std::size_t h = 0; h < C_.n_head; ++h) {
+                    for (std::size_t s = 0; s <= n_new + cache.pos; ++s) {
+                        float dot = 0.0f;
+                        for (std::size_t d = 0; d < head_embedding_dim; ++d)
+                            dot += qkv(t, h * head_embedding_dim + d) *
+                                   cache.k[l](s, h * head_embedding_dim + d);
+                        probs[s] = dot * scale;
+                    }
+                    softmax(std::span{probs}.first(cache.pos + t + 1));
+                    for (std::size_t d = 0; d < head_embedding_dim; ++d) {
+                        float acc = 0.0f;
+                        for (std::size_t s = 0; s <= n_new + cache.pos; ++s)
+                            acc += probs[s] *
+                                   cache.v[l](s, h * head_embedding_dim + d);
+                        fused_attn_out(t, h * head_embedding_dim + d) = acc;
+                    }
+                }
+            }
+
+            // Projection
+            x = x +
+                linear(fused_attn_out, block.attn_proj_w, block.attn_proj_b);
+            x = x + MLP(layer_norm(x, block.ln_2_w, block.ln_2_b),
+                        block.mlp_fc_w, block.mlp_fc_b, block.mlp_proj_w,
+                        block.mlp_proj_b); // [n_new, embedding_dim]
+        }
+        cache.pos += n_new;
+        // last row only logit calculation
+        // Logits for this row only: dot with every wte row (weight tying).
+        const auto xf = layer_norm(x, W_.ln_f_w, W_.ln_f_b);
+        const auto xr = xf.get_row_span(n_new - 1); // last row
+        std::vector<float> logits(C_.n_vocab);
+        for (std::size_t v = 0; v < C_.n_vocab; ++v) {
+            const auto wr = W_.wte.get_row_span(v);
+            float acc = 0.0f;
+            for (std::size_t c = 0; c < embedding_dim; ++c)
+                acc += xr[c] * wr[c];
+            logits[v] = acc;
+        }
+        return Tensor(std::vector<std::size_t>{1, C_.n_vocab}, logits);
+    }
+
+    const GPT2Config &config() const { return C_; }
+};

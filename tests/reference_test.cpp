@@ -255,7 +255,7 @@ TEST(LinearLayer, LinearLayerMatchesRef) {
 
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
     SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
-    auto C = load_config(MODEL_CONFIG_PATH);
+    auto C = load_gpt2_config(MODEL_CONFIG_PATH);
 
     const Tensor ref_attn_out =
         Tensor(ref.get_tensor("h.0.c_attn")); // {1, 5, 2304}
@@ -303,7 +303,7 @@ TEST(AttentionLayer, AttentionLayerMatchesRef) {
 
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
     SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
-    auto C = load_config(MODEL_CONFIG_PATH);
+    auto C = load_gpt2_config(MODEL_CONFIG_PATH);
 
     const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
     const auto n_tokens = tokens.size();
@@ -346,8 +346,8 @@ TEST(MLPLayer, MLPMatchesRef) {
 
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
     SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
-    const auto C = load_config(MODEL_CONFIG_PATH);
-    const auto W = load_gpt2(model, C);
+    const auto C = load_gpt2_config(MODEL_CONFIG_PATH);
+    const auto W = load_gpt2_weights(model, C);
     const auto &b = W.h[0];
 
     const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
@@ -382,12 +382,11 @@ TEST(FullForwardLogits, LogitsMatchRef) {
         GTEST_SKIP() << "run scripts/dump_reference.py first";
 
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
-    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
-    const auto C = load_config(MODEL_CONFIG_PATH);
-    const auto W = load_gpt2(model, C);
     const auto tokens = to_vector<std::int32_t>(ref.get_tensor("tokens"));
     const auto n_tokens = tokens.size();
-    auto model_logits = forward(std::span(tokens.begin(), tokens.end()), W, C);
+    const auto model = GPT2::load(GPT2_DIR);
+    const auto model_logits = model.forward(tokens);
+    const auto C = model.config();
     auto ref_logits_view = ref.get_tensor("logits");
     auto ref_logits = to_vector<float>(ref_logits_view);
 
@@ -418,9 +417,8 @@ TEST(Generation, GreedyMatchesRef) {
         GTEST_SKIP() << "run scripts/dump_reference.py first";
 
     SafeTensorsLoader ref{HELLO_REFERENCE_SAFETENSORS};
-    SafeTensorsLoader model{CRISPY_DEFAULT_MODEL};
-    const auto C = load_config(MODEL_CONFIG_PATH);
-    const auto W = load_gpt2(model, C);
+    const auto model = GPT2::load(GPT2_DIR);
+    const auto C = model.config();
     const GPT2Tokenizer tok{VOCAB_PATH, MERGES_PATH, C.n_vocab};
 
     // prompt + 10 greedy tokens from HF generate(do_sample=False)
@@ -430,14 +428,14 @@ TEST(Generation, GreedyMatchesRef) {
 
     // Greedy loop: full forward each step, argmax of the last row, append
     while (tokens.size() < expected.size()) {
-        const auto logits = forward(tokens, W, C);
+        const auto logits = model.forward(tokens);
         tokens.push_back(argmax(logits.get_row_span(tokens.size() - 1)));
     }
 
-    std::printf(
-        std::format("Got: {} and expected: {}", tok.decode(tokens), tok.decode(expected)).c_str());
+    std::printf(std::format("Got: {} and expected: {}", tok.decode(tokens),
+                            tok.decode(expected))
+                    .c_str());
 
-            EXPECT_EQ(tokens, expected)
-        << "  got:      " << tok.decode(tokens)
-        << "\n  expected: " << tok.decode(expected);
+    EXPECT_EQ(tokens, expected) << "  got:      " << tok.decode(tokens)
+                                << "\n  expected: " << tok.decode(expected);
 }

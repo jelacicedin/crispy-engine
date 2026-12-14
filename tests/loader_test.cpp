@@ -8,7 +8,7 @@ import tensor;
 import gpt2;
 
 TEST(SafeTensorsLoader, WteHasExpectedShape) {
-    auto C = load_config(MODEL_CONFIG_PATH);
+    auto C = load_gpt2_config(MODEL_CONFIG_PATH);
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
     auto wte = loader.get_tensor("wte.weight");
     EXPECT_EQ(wte.dtype, DType::F32);
@@ -28,8 +28,8 @@ TEST(SafeTensorsLoader, MissingShapeThrows) {
 
 TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
     SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
-    auto C = load_config(MODEL_CONFIG_PATH);
-    auto w = load_gpt2(loader, C);
+    auto C = load_gpt2_config(MODEL_CONFIG_PATH);
+    auto w = load_gpt2_weights(loader, C);
 
     EXPECT_EQ(w.h.size(), C.n_layer);
     EXPECT_EQ(w.wte.shape(), (std::vector{C.n_vocab, C.n_embd}));
@@ -60,7 +60,7 @@ TEST(SafeTensorsLoader, HelloReferenceDumpHasExpectedShapes) {
 }
 
 TEST(GPT2Config, GoodConfigLoadTest) {
-    const GPT2Config config = load_config(MODEL_CONFIG_PATH);
+    const GPT2Config config = load_gpt2_config(MODEL_CONFIG_PATH);
     EXPECT_EQ(config.n_vocab, 50257);
     EXPECT_EQ(config.n_ctx, 1024);
     EXPECT_EQ(config.n_head, 12);
@@ -72,16 +72,16 @@ TEST(GPT2Config, GoodConfigLoadTest) {
 }
 
 TEST(GPT2Config, BadConfigFloat) {
-    EXPECT_THROW(load_config(BAD_CONFIG_FLOAT_PATH), std::invalid_argument);
+    EXPECT_THROW(load_gpt2_config(BAD_CONFIG_FLOAT_PATH), std::invalid_argument);
 }
 
 TEST(GPT2Config, MissingValueThrows) {
-    EXPECT_THROW(load_config(BAD_CONFIG_MISSING_VALUE_PATH),
+    EXPECT_THROW(load_gpt2_config(BAD_CONFIG_MISSING_VALUE_PATH),
                  std::invalid_argument);
 }
 TEST(GPT2Config, NegValueThrows) {
-    EXPECT_THROW(load_config(BAD_CONFIG_NEGATIVE_PATH), std::invalid_argument);
+    EXPECT_THROW(load_gpt2_config(BAD_CONFIG_NEGATIVE_PATH), std::invalid_argument);
 }
 TEST(GPT2Config, StringValueThrows) {
-    EXPECT_THROW(load_config(BAD_CONFIG_STRING_PATH), std::invalid_argument);
+    EXPECT_THROW(load_gpt2_config(BAD_CONFIG_STRING_PATH), std::invalid_argument);
 }
