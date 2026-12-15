@@ -32,3 +32,51 @@ Future work (after generate() + CLI, before or alongside HIP): sampling in gener
 
 11.12.2026 - CPU inference complete. block() (ln_1 -> c_attn -> attention -> c_proj, residual; ln_2 -> MLP, residual), forward() over 12 blocks + ln_f, logits = x . wte^T via transpose() (view: shape and strides swapped) and a three-path matmul: contiguous i-k-j, b contiguous-transposed i-j-k dot products (no 150 MB copy of wte), strided fallback. Logits match PyTorch with relative error < 1e-5 and the same greedy token (argmax in ops). Tokenizer module (GPT2Tokenizer): bytes_to_unicode tables, vocab scatter + hole check, merges ranks, decode, encode with a hand-written GPT-2 pre-tokenizer + BPE; 12 tests match tiktoken exactly. Greedy generation matches HF generate() ("Hello, my name is John. I'm a writer, and I'm"); dump_reference.py now removes its hooks before generate(). Release build hits a GCC 16 ICE (fortified memcpy/snprintf in modules) -> -DCMAKE_CXX_FLAGS="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"; 18.7 s vs 92 s Debug. Throwaway demo/ (crispy_demo): chat CLI with KV cache + sampling, ~13 tok/s single core. Lessons: transpose swaps shape AND strides; spans only along stride-1 dims; loop order follows layout; hidden friends need ADL on their class; vector{1, size_t} is one element; numeric_limits<float>::min() is the smallest positive; plain char is signed; relative tolerance for deep outputs; byte-level BPE (256 + 50000 merges + EOT = 50257); greedy degenerates, sampling fixes it. Full session notes in the knightec vault.
 Next (14.12 plan): KVCache in gpt2 (preallocated [n_ctx, n_embd] k/v per layer + pos; forward(tokens, W, C, cache) for prefill and decode; test against uncached forward rows), sampling module (temperature, top-k, top-p, repetition penalty, RNG passed in), inference/ generate() with EOT/n_ctx stops and a streaming callback, apps/crispy CLI, then delete demo/. Commit ops/CMakeLists.txt (still untracked).
+
+15.12.2026 - CPU benchmarks with apps/bench (crispy_bench --ctx N --decode 32): prefill N synthetic tokens, then 32 greedy decode steps at context ~N. RelWithDebInfo (-O2 -g, fortify off, frame pointers), single thread, WSL. Model loading not timed. Derived columns: prefill ms/tok = 1000 / prefill tok/s; "over ctx 1" = attention cost on top of the weights-only floor; prefill speedup = decode ms/tok / prefill ms/tok; total = prefill + decode time.
+
+Baseline:
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.097 |          10.4 |           96.2 |            32 |           2.852 |          89.1 |         11.2 |                     +0.0 |                   +0% |                               0.93x |           2.949 |
+| 200 |            200 |            7.580 |          26.4 |           37.9 |            32 |           2.901 |          90.6 |         11.0 |                     +1.5 |                   +2% |                               2.39x |          10.481 |
+| 500 |            500 |           22.989 |          21.7 |           46.0 |            32 |           3.639 |         113.7 |          8.8 |                    +24.6 |                  +28% |                               2.47x |          26.628 |
+| 900 |            900 |           53.185 |          16.9 |           59.1 |            32 |           4.633 |         144.8 |          6.9 |                    +55.7 |                  +63% |                               2.45x |          57.818 |
+| 992 |            992 |           59.253 |          16.7 |           59.7 |            32 |           5.070 |         158.4 |          6.3 |                    +69.3 |                  +78% |                               2.65x |          64.323 |
+
+After `inline` on Tensor::operator() and `#pragma omp simd` (reductions in the logits, q.k and span_dot_product loops; plain simd on the matmul axpy loop; -fopenmp-simd). Both changes in one run, so their shares are not separated:
+
+|   1 |              1 |            0.082 |          12.2 |           82.0 |            32 |           2.216 |          69.2 |         14.4 |                     +0.0 |                   +0% |                               0.84x |           2.298 |
+| 200 |            200 |            3.316 |          60.3 |           16.6 |            32 |           2.296 |          71.8 |         13.9 |                     +2.6 |                   +4% |                               4.33x |           5.612 |
+| 500 |            500 |            9.326 |          53.6 |           18.7 |            32 |           2.652 |          82.9 |         12.1 |                    +13.7 |                  +20% |                               4.45x |          11.978 |
+| 900 |            900 |           20.783 |          43.3 |           23.1 |            32 |           3.212 |         100.4 |         10.0 |                    +31.2 |                  +45% |                               4.35x |          23.995 |
+| 992 |            992 |           24.630 |          40.3 |           24.8 |            32 |           3.111 |          97.2 |         10.3 |                    +28.0 |                  +40% |                               3.91x |          27.741 |
+
+| change vs baseline | baseline | inline + simd | speedup |
+|---|---:|---:|---:|
+| decode ms/tok, ctx 1 | 89.1 | 69.2 | 1.29x |
+| decode ms/tok, ctx 992 | 158.4 | 97.2 | 1.63x |
+| prefill ms/tok, ctx 200 | 37.9 | 16.6 | 2.28x |
+| prefill time, ctx 992 (s) | 59.3 | 24.6 | 2.41x |
+
+```mermaid
+xychart-beta
+    title "Decode ms per token vs context (lower is better); first line baseline, second inline + simd"
+    x-axis "context (tokens, uneven spacing)" ["1", "200", "500", "900", "992"]
+    y-axis "ms / token" 0 --> 180
+    line [89.1, 90.6, 113.7, 144.8, 158.4]
+    line [69.2, 71.8, 82.9, 100.4, 97.2]
+```
+
+```mermaid
+xychart-beta
+    title "Prefill tokens per second vs prompt length (higher is better); first line baseline, second inline + simd"
+    x-axis "prompt length (tokens, uneven spacing)" ["1", "200", "500", "900", "992"]
+    y-axis "tokens / s" 0 --> 70
+    line [10.4, 26.4, 21.7, 16.9, 16.7]
+    line [12.2, 60.3, 53.6, 43.3, 40.3]
+```
+
+Profiles (perf, ctx 1 and ctx 992): at ctx 1 the hot spots were matmul (40% self) and the logits loop inlined into forward (37%). Annotated: the logits loop did mulps but four serial addss per 4 floats (in-order float reduction, a dependency chain); matmul's axpy loop was fully scalar (movss/mulss/addss/movss): -O2's very-cheap vectorizer won't add the runtime alias check between out_row and b_row. Everything SSE (xmm, 4 floats) because of -march=x86-64. At ctx 992, Tensor::operator() showed up as its own 10.5%: member functions defined in a class body inside a named module are NOT implicitly inline, so every cache.k/v(s, col) was a real call. Attention did ~10x fewer multiply-adds than matmul in prefill but took the same time. Baseline reading: decode = ~89 ms weight work + attention that grows with context (+69 ms at 992, 44% of the step), and prefill only beat decode by 2.4x per token. ctx 992 decoding faster than ctx 900 in the second run is noise: repeat runs and take the median before comparing small differences.
+Next: v loop reorder (s outer, d inner, 64 local sums), -march=native (AVX2 + FMA), then OpenMP threads; one change per bench run, a new table each time.

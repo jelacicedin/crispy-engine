@@ -159,13 +159,15 @@ export class Tensor {
     static void mult_float_span(const std::span<const float> input_span,
                                 const std::span<float> output_span,
                                 const float A) {
+#pragma omp simd // SIMD vectorization hint to the compiler
         for (std::size_t k = 0; k < input_span.size(); ++k) {
             output_span[k] += A * input_span[k];
         }
     }
 
-    static std::span<float> get_row_span(const std::size_t row,
-                                         const Tensor &matrix) {
+    inline static std::span<float>
+    get_row_span(const std::size_t row, // inlined for speed
+                 const Tensor &matrix) {
         if (!matrix.is_contiguous()) {
             throw std::invalid_argument{
                 std::format("Calculating row spans supported only for "
@@ -196,6 +198,8 @@ export class Tensor {
                             a.size(), b.size())};
         }
         float accumul = 0.0f;
+#pragma omp simd reduction(                                                    \
+        + : accumul) // SIMD vectorization hint to the compiler
         for (std::size_t i = 0; i < a.size(); ++i) {
             accumul += a[i] * b[i];
         }
@@ -267,25 +271,26 @@ public:
     const std::vector<std::size_t> &shape() const { return shape_; }
 
     // 2D first; generalize later
-    float &operator()(const std::size_t i, const std::size_t j) {
+    inline float &operator()(const std::size_t i,
+                             const std::size_t j) { // inlined for speed
         const auto index = i * strides_[0] + j * strides_[1] + offset_;
         return storage_->data[index];
     }
 
     // Const version, does copying of rvalue
-    float operator()(const std::size_t i, const std::size_t j) const {
+    inline float operator()(const std::size_t i, const std::size_t j) const {
         const auto index = i * strides_[0] + j * strides_[1] + offset_;
         const float ret_data = storage_->data[index];
         return ret_data;
     }
 
     // 1D version
-    float &operator()(const std::size_t i) {
+    inline float &operator()(const std::size_t i) {
         const auto index = i * strides_[0] + offset_;
         return storage_->data[index];
     }
     // Const version, does copying of rvalue
-    float operator()(const std::size_t i) const {
+    inline float operator()(const std::size_t i) const {
         const auto index = i * strides_[0] + offset_;
         const float ret_data = storage_->data[index];
         return ret_data;
