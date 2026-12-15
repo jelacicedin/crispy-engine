@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 4.2)
 # and must be updated if CMake reports it as unknown after an upgrade.
 set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")   # CMake 4.2
 project(crispy_engine LANGUAGES CXX)
+find_package(OpenMP REQUIRED) # For threading
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

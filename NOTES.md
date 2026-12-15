@@ -45,7 +45,7 @@ Baseline:
 | 900 |            900 |           53.185 |          16.9 |           59.1 |            32 |           4.633 |         144.8 |          6.9 |                    +55.7 |                  +63% |                               2.45x |          57.818 |
 | 992 |            992 |           59.253 |          16.7 |           59.7 |            32 |           5.070 |         158.4 |          6.3 |                    +69.3 |                  +78% |                               2.65x |          64.323 |
 
-After `inline` on Tensor::operator() and `#pragma omp simd` (reductions in the logits, q.k and span_dot_product loops; plain simd on the matmul axpy loop; -fopenmp-simd). Both changes in one run, so their shares are not separated:
+After `inline` on Tensor::operator() and `#pragma omp simd` in tensor.cpp only (plain simd on the matmul axpy loop mult_float_span, reduction in span_dot_product; -fopenmp-simd on crispy_tensor and crispy_gpt2). The logits and q.k loops in gpt2.cpp's cached forward still have no pragma, so they are still serial reductions. Both changes in one run, so their shares are not separated:
 
 |   1 |              1 |            0.082 |          12.2 |           82.0 |            32 |           2.216 |          69.2 |         14.4 |                     +0.0 |                   +0% |                               0.84x |           2.298 |
 | 200 |            200 |            3.316 |          60.3 |           16.6 |            32 |           2.296 |          71.8 |         13.9 |                     +2.6 |                   +4% |                               4.33x |           5.612 |
@@ -53,30 +53,68 @@ After `inline` on Tensor::operator() and `#pragma omp simd` (reductions in the l
 | 900 |            900 |           20.783 |          43.3 |           23.1 |            32 |           3.212 |         100.4 |         10.0 |                    +31.2 |                  +45% |                               4.35x |          23.995 |
 | 992 |            992 |           24.630 |          40.3 |           24.8 |            32 |           3.111 |          97.2 |         10.3 |                    +28.0 |                  +40% |                               3.91x |          27.741 |
 
-| change vs baseline | baseline | inline + simd | speedup |
-|---|---:|---:|---:|
-| decode ms/tok, ctx 1 | 89.1 | 69.2 | 1.29x |
-| decode ms/tok, ctx 992 | 158.4 | 97.2 | 1.63x |
-| prefill ms/tok, ctx 200 | 37.9 | 16.6 | 2.28x |
-| prefill time, ctx 992 (s) | 59.3 | 24.6 | 2.41x |
+After also fixing gpt2.cpp's cached forward: `#pragma omp simd reduction` on the logits dot loop; the q.k loop reads contiguous spans (q row span hoisted out of the s loop, k via get_row_span(s).subspan(h*D, D)) with a simd reduction; the pragma on the strided v loop removed again (SSE has no gather, so it only got slower; an intermediate run with it in place and without the logits pragma was no faster and is left out):
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.055 |          18.3 |           54.6 |            32 |           1.814 |          56.7 |         17.6 |                     +0.0 |                   +0% |                               1.04x |           1.869 |
+| 200 |            200 |            3.626 |          55.1 |           18.1 |            32 |           1.840 |          57.5 |         17.4 |                     +0.8 |                   +1% |                               3.17x |           5.466 |
+| 500 |            500 |           10.415 |          48.0 |           20.8 |            32 |           2.319 |          72.5 |         13.8 |                    +15.8 |                  +28% |                               3.48x |          12.734 |
+| 900 |            900 |           20.375 |          44.2 |           22.6 |            32 |           2.332 |          72.9 |         13.7 |                    +16.2 |                  +29% |                               3.22x |          22.707 |
+| 992 |            992 |           24.497 |          40.5 |           24.7 |            32 |           2.361 |          73.8 |         13.6 |                    +17.1 |                  +30% |                               2.99x |          26.858 |
+
+After the v loop reorder (s outer, d inner, 64 local sums, #pragma omp simd over a contiguous 64-float v_row span). Median of 3 runs. The first version used embedding_dim instead of head_embedding_dim in the subspan and failed 3 tests; these numbers are from the fixed code:
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.046 |          21.8 |           45.9 |            32 |           1.465 |          45.8 |         21.8 |                     +0.0 |                   +0% |                               1.00x |           1.511 |
+| 200 |            200 |            3.137 |          63.8 |           15.7 |            32 |           1.553 |          48.5 |         20.6 |                     +2.7 |                   +6% |                               3.09x |           4.690 |
+| 500 |            500 |            8.508 |          58.8 |           17.0 |            32 |           1.756 |          54.9 |         18.2 |                     +9.1 |                  +20% |                               3.23x |          10.264 |
+| 900 |            900 |           17.792 |          50.6 |           19.8 |            32 |           2.084 |          65.1 |         15.4 |                    +19.3 |                  +42% |                               3.29x |          19.876 |
+| 992 |            992 |           20.182 |          49.2 |           20.3 |            32 |           2.248 |          70.2 |         14.2 |                    +24.4 |                  +53% |                               3.45x |          22.430 |
+
+After -march=native (tigerlake: AVX2, FMA, AVX-512 at 256-bit width) plus v_acc allocated once and zeroed with std::ranges::fill. Median of 3 runs:
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.041 |          24.6 |           40.7 |            32 |           1.362 |          42.6 |         23.5 |                     +0.0 |                   +0% |                               1.05x |           1.403 |
+| 200 |            200 |            2.979 |          67.1 |           14.9 |            32 |           1.562 |          48.8 |         20.5 |                     +6.2 |                  +15% |                               3.28x |           4.541 |
+| 500 |            500 |            8.623 |          58.0 |           17.2 |            32 |           1.821 |          56.9 |         17.6 |                    +14.3 |                  +34% |                               3.30x |          10.444 |
+| 900 |            900 |           17.200 |          52.3 |           19.1 |            32 |           1.930 |          60.3 |         16.6 |                    +17.7 |                  +42% |                               3.16x |          19.130 |
+| 992 |            992 |           19.473 |          50.9 |           19.6 |            32 |           2.119 |          66.2 |         15.1 |                    +23.6 |                  +55% |                               3.37x |          21.592 |
+
+| measure | baseline | inline + tensor simd | + gpt2 fixes | + v reorder | + march=native | total speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| decode ms/tok, ctx 1 | 89.1 | 69.2 | 56.7 | 45.8 | 42.6 | 2.09x |
+| decode ms/tok, ctx 992 | 158.4 | 97.2 | 73.8 | 70.2 | 66.2 | 2.39x |
+| attention cost at ctx 992 (decode ms/tok over ctx 1) | +69.3 | +28.0 | +17.1 | +24.4 | +23.6 | 2.9x less |
+| prefill time, ctx 992 (s) | 59.3 | 24.6 | 24.5 | 20.2 | 19.5 | 3.05x |
 
 ```mermaid
 xychart-beta
-    title "Decode ms per token vs context (lower is better); first line baseline, second inline + simd"
+    title "Decode ms per token vs context (lower is better); lines: baseline, inline + tensor simd, + gpt2 fixes, + v reorder, + march=native"
     x-axis "context (tokens, uneven spacing)" ["1", "200", "500", "900", "992"]
     y-axis "ms / token" 0 --> 180
     line [89.1, 90.6, 113.7, 144.8, 158.4]
     line [69.2, 71.8, 82.9, 100.4, 97.2]
+    line [56.7, 57.5, 72.5, 72.9, 73.8]
+    line [45.8, 48.5, 54.9, 65.1, 70.2]
+    line [42.6, 48.8, 56.9, 60.3, 66.2]
 ```
 
 ```mermaid
 xychart-beta
-    title "Prefill tokens per second vs prompt length (higher is better); first line baseline, second inline + simd"
+    title "Prefill tokens per second vs prompt length (higher is better); lines: baseline, inline + tensor simd, + gpt2 fixes, + v reorder, + march=native"
     x-axis "prompt length (tokens, uneven spacing)" ["1", "200", "500", "900", "992"]
     y-axis "tokens / s" 0 --> 70
     line [10.4, 26.4, 21.7, 16.9, 16.7]
     line [12.2, 60.3, 53.6, 43.3, 40.3]
+    line [18.3, 55.1, 48.0, 44.2, 40.5]
+    line [21.8, 63.8, 58.8, 50.6, 49.2]
+    line [24.6, 67.1, 58.0, 52.3, 50.9]
 ```
 
 Profiles (perf, ctx 1 and ctx 992): at ctx 1 the hot spots were matmul (40% self) and the logits loop inlined into forward (37%). Annotated: the logits loop did mulps but four serial addss per 4 floats (in-order float reduction, a dependency chain); matmul's axpy loop was fully scalar (movss/mulss/addss/movss): -O2's very-cheap vectorizer won't add the runtime alias check between out_row and b_row. Everything SSE (xmm, 4 floats) because of -march=x86-64. At ctx 992, Tensor::operator() showed up as its own 10.5%: member functions defined in a class body inside a named module are NOT implicitly inline, so every cache.k/v(s, col) was a real call. Attention did ~10x fewer multiply-adds than matmul in prefill but took the same time. Baseline reading: decode = ~89 ms weight work + attention that grows with context (+69 ms at 992, 44% of the step), and prefill only beat decode by 2.4x per token. ctx 992 decoding faster than ctx 900 in the second run is noise: repeat runs and take the median before comparing small differences.
-Next: v loop reorder (s outer, d inner, 64 local sums), -march=native (AVX2 + FMA), then OpenMP threads; one change per bench run, a new table each time.
+Reading the third run: the logits pragma took ctx 1 decode from ~69-75 to 56.7 ms; spans in q.k cut attention at 992 from +28 to +17 ms; prefill is unchanged (24.5 s) because it is matmul-bound and matmul was not touched. Decode is flat from 500 to 992 (72.5 / 72.9 / 73.8) after a jump from 200: either noise or the k/v caches outgrowing the CPU cache (~1.5 MB per layer each at 500 rows); unconfirmed, repeat runs first. Single runs vary by 5-10% (one run had ctx 1 slower than ctx 200), so a --repeat N option with median and spread in crispy_bench would make small changes measurable.
+v reorder: prefill at ctx 992 24.5 to 20.2 s. -march=native: small gain (19.5 s, decode at ctx 1 42.6 ms), within noise. One GCC 16 ICE (segfault) compiling the std module with -march=native; a rebuild succeeded, so it is intermittent. All 80 tests pass with FMA.
+Next: OpenMP threads (logits over v first), then matmul.

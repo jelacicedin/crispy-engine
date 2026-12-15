@@ -450,7 +450,9 @@ TEST(Generation, KVCacheGreedy) {
     const GPT2Tokenizer tok{VOCAB_PATH, MERGES_PATH, C.n_vocab};
     KVCache cache = KVCache(model.config());
     // prompt + 10 greedy tokens from HF generate(do_sample=False)
-    auto tokens_slow = std::vector<std::int32_t>{ 15496, 11, 616, 1438, 318, 1757, 13, 314, 1101, 257, 6260, 11, 290, 314, 1101 };
+    auto tokens_slow =
+        std::vector<std::int32_t>{15496, 11,  616,  1438, 318, 1757, 13,  314,
+                                  1101,  257, 6260, 11,   290, 314,  1101};
     auto tokens_cache = to_vector<std::int32_t>(ref.get_tensor("tokens"));
     std::size_t num_gen_tokens = tokens_slow.size();
 
@@ -458,9 +460,9 @@ TEST(Generation, KVCacheGreedy) {
 
     auto logits_cache = model.forward(tokens_cache, cache); // Prefill
     while (tokens_cache.size() < num_gen_tokens) {
-        tokens_cache.push_back(
-            argmax(logits_cache.get_row_span(0)));
-        logits_cache = model.forward(std::span{tokens_cache}.last(1), cache);  // decode
+        tokens_cache.push_back(argmax(logits_cache.get_row_span(0)));
+        logits_cache =
+            model.forward(std::span{tokens_cache}.last(1), cache); // decode
     }
 
     std::printf(std::format("Got:[ {} ] and expected:[ {} ]",

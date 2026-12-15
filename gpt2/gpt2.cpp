@@ -222,7 +222,6 @@ export class GPT2 {
     GPT2Weights W_;
     GPT2(const GPT2Config &C, GPT2Weights W) : C_{C}, W_{std::move(W)} {}
 
-
 public:
     static GPT2
     // config + weights
@@ -235,7 +234,8 @@ public:
         const auto C = load_gpt2_config(model_dir / "config.json");
         SafeTensorsLoader loader =
             SafeTensorsLoader(model_dir / "model.safetensors");
-        auto W = load_gpt2_weights(loader, C); // not const: const can't be moved from
+        auto W = load_gpt2_weights(loader,
+                                   C); // not const: const can't be moved from
         return GPT2{C, std::move(W)};
     }
 
@@ -260,7 +260,8 @@ public:
     Tensor forward(const std::span<const std::int32_t> tokens,
                    KVCache &cache) const {
         if (tokens.empty()) {
-            throw std::invalid_argument{"cached forward needs at least one token"};
+            throw std::invalid_argument{
+                "cached forward needs at least one token"};
         }
         const std::size_t embedding_dim = C_.n_embd;
         const std::size_t head_embedding_dim = C_.head_dim();
@@ -293,23 +294,38 @@ public:
             std::vector<float> probs(n_new + cache.pos);
             const float scale =
                 1.0f / std::sqrt(static_cast<float>(head_embedding_dim));
-
+            auto v_acc = std::vector(
+                head_embedding_dim,
+                0.0f); // Allocate once, zero out per head only. This is faster
+                       // than always allocating the same thing
             for (std::size_t t = 0; t < n_new; ++t) {
                 for (std::size_t h = 0; h < C_.n_head; ++h) {
+                    const auto q = qkv.get_row_span(t).subspan(
+                        h * head_embedding_dim, head_embedding_dim);
                     for (std::size_t s = 0; s <= t + cache.pos; ++s) {
+                        const auto k = cache.k[l].get_row_span(s).subspan(
+                            h * head_embedding_dim, head_embedding_dim);
                         float dot = 0.0f;
+#pragma omp simd reduction(+ : dot) // SIMD vectorization hint to the compiler
                         for (std::size_t d = 0; d < head_embedding_dim; ++d)
-                            dot += qkv(t, h * head_embedding_dim + d) *
-                                   cache.k[l](s, h * head_embedding_dim + d);
+                            dot += q[d] * k[d];
                         probs[s] = dot * scale;
                     }
                     softmax(std::span{probs}.first(cache.pos + t + 1));
+                    std::ranges::fill(v_acc, 0.0f); // zero out the v_acc vector
+                    for (std::size_t s = 0; s <= t + cache.pos; ++s) {
+                        const float p = probs[s];
+                        const auto v_row = cache.v[l].get_row_span(s).subspan(
+                            h * head_embedding_dim,
+                            head_embedding_dim); // contiguous 64 floats
+#pragma omp simd
+                        for (std::size_t d = 0; d < head_embedding_dim; ++d) {
+                            v_acc[d] += p * v_row[d];
+                        }
+                    }
                     for (std::size_t d = 0; d < head_embedding_dim; ++d) {
-                        float acc = 0.0f;
-                        for (std::size_t s = 0; s <= t + cache.pos; ++s)
-                            acc += probs[s] *
-                                   cache.v[l](s, h * head_embedding_dim + d);
-                        fused_attn_out(t, h * head_embedding_dim + d) = acc;
+                        fused_attn_out(t, h * head_embedding_dim + d) =
+                            v_acc[d];
                     }
                 }
             }
@@ -327,9 +343,11 @@ public:
         const auto xf = layer_norm(x, W_.ln_f_w, W_.ln_f_b);
         const auto xr = xf.get_row_span(n_new - 1); // last row
         std::vector<float> logits(C_.n_vocab);
+#pragma omp parallel for // Threading of the for loop
         for (std::size_t v = 0; v < C_.n_vocab; ++v) {
             const auto wr = W_.wte.get_row_span(v);
             float acc = 0.0f;
+#pragma omp simd reduction(+ : acc) // SIMD vectorization hint to compiler
             for (std::size_t c = 0; c < embedding_dim; ++c)
                 acc += xr[c] * wr[c];
             logits[v] = acc;
