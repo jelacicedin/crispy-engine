@@ -125,13 +125,13 @@ export std::int32_t argmax(const std::span<const float> logit) {
 // Sampling: logits -> one token id. Model-agnostic: only logits and history.
 export struct SamplingParams {
     // <= 0 means greedy (argmax); everything below is then ignored
-    float temperature = 0.8f;
+    float temperature = 0.7f;
     // keep the k highest logits; 0 = keep all
     std::size_t top_k = 40;
     // keep the smallest prefix of candidates whose probability mass reaches p
     float top_p = 0.9f;
     // CTRL-style penalty on recently seen tokens; 1 = off
-    float repetition_penalty = 1.1f;
+    float repetition_penalty = 1.15f;
     // how many of the most recent tokens count as "seen"
     std::size_t repetition_window = 64;
     // tokens that are never penalized (e.g. newline, so answers can end)

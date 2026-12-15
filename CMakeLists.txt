@@ -19,6 +19,7 @@ add_subdirectory(gpt2)
 add_subdirectory(tokenization)
 add_subdirectory(inference)
 add_subdirectory(apps/crispy)
+add_subdirectory(apps/bench)
 
 # Testing suite Google Test
 include(FetchContent)

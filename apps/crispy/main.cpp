@@ -24,8 +24,8 @@ struct CliOptions {
 
 void print_usage() {
     std::println("usage: crispy [--model DIR] [--prompt \"text\"] [--max 60]\n"
-                 "              [--temp 0.8] [--top-k 40] [--top-p 0.9] "
-                 "[--rep 1.1] [--seed N] [--greedy]");
+                 "              [--temp 0.7] [--top-k 40] [--top-p 0.9] "
+                 "[--rep 1.15] [--seed N] [--greedy]");
 }
 
 CliOptions parse(int argc, char **argv) {
