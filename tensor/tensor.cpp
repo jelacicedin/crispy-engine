@@ -140,6 +140,17 @@ export class Tensor {
         }
     }
 
+    float sum_rec(const std::size_t dim, const std::size_t offset) const {
+        if (dim == shape_.size()) {
+            return storage_->data[offset];
+        }
+        float total = 0.0f;
+        for (std::size_t i = 0; i < shape_[dim]; ++i) {
+            total += sum_rec(dim + 1, offset + i * strides_[dim]);
+        }
+        return total;
+    }
+
     bool is_contiguous() const {
         if (this->strides_ == contiguous_strides(this->shape())) {
             return true;
@@ -165,7 +176,7 @@ export class Tensor {
         }
     }
 
-    inline static std::span<float>
+    inline static std::span<const float>
     get_row_span(const std::size_t row, // inlined for speed
                  const Tensor &matrix) {
         if (!matrix.is_contiguous()) {
@@ -177,8 +188,13 @@ export class Tensor {
                     row * matrix.strides_[0],
                 matrix.shape_[1]};
     }
-    static std::span<float> get_column_span(const std::size_t column,
-                                            const Tensor &matrix) {
+    inline static std::span<float> get_row_span(const std::size_t row,
+                                                Tensor &matrix) {
+        const auto view = get_row_span(row, std::as_const(matrix));
+        return {const_cast<float *>(view.data()), view.size()};
+    }
+    static std::span<const float> get_column_span(const std::size_t column,
+                                                  const Tensor &matrix) {
         if (!matrix.is_contiguous_transposed()) {
             throw std::invalid_argument{
                 std::format("Calculating column spans supported only for "
@@ -323,6 +339,25 @@ public:
         return out;
     }
 
+    static std::vector<std::size_t>
+    broadcast_shape(const std::vector<std::size_t> &a,
+                    const std::vector<std::size_t> &b) {
+        const std::size_t rank = std::max(a.size(), b.size());
+        std::vector<std::size_t> out(rank, 1);
+        for (std::size_t i = 0; i < rank; ++i) {
+            const std::size_t da =
+                i + a.size() < rank ? 1 : a[i + a.size() - rank];
+            const std::size_t db =
+                i + b.size() < rank ? 1 : b[i + b.size() - rank];
+            if (da != db && da != 1 && db != 1) {
+                throw std::invalid_argument{
+                    std::format("Cannot broadcast {} and {} together", a, b)};
+            }
+            out[i] = std::max(da, db);
+        }
+        return out;
+    }
+
     // Friend operators for symmetric operations
     friend Tensor operator+(const Tensor &a, const Tensor &b) {
         if (a.shape_ == b.shape_) {
@@ -341,10 +376,10 @@ public:
             return out;
         }
 
-        // Try broadcasting from the right, if that fails throw
         try {
-            return a + b.broadcast_to(a.shape_);
-        } catch (std::exception &e) {
+            const auto target = broadcast_shape(a.shape_, b.shape_);
+            return a.broadcast_to(target) + b.broadcast_to(target);
+        } catch (const std::exception &e) {
             throw std::invalid_argument{std::format(
                 "Incompatible shapes for a + b: {} and {}. Error: {}", a.shape_,
                 b.shape_, e.what())};
@@ -368,10 +403,10 @@ public:
             return out;
         }
 
-        // Try broadcasting from the right, if that fails throw
         try {
-            return a - b.broadcast_to(a.shape_);
-        } catch (std::exception &e) {
+            const auto target = broadcast_shape(a.shape_, b.shape_);
+            return a.broadcast_to(target) - b.broadcast_to(target);
+        } catch (const std::exception &e) {
             throw std::invalid_argument{std::format(
                 "Incompatible shapes for a - b: {} and {}. Error: {}", a.shape_,
                 b.shape_, e.what())};
@@ -379,11 +414,14 @@ public:
     }
 
     float sum() const {
-        float sum = 0;
-        for (const float i : this->storage_->data) {
-            sum += i;
+        if (is_contiguous()) {
+            float total = 0.0f;
+            for (std::size_t k = 0; k < numel(shape_); ++k) {
+                total += storage_->data[offset_ + k];
+            }
+            return total;
         }
-        return sum;
+        return sum_rec(0, offset_);
     }
 
     // 2D x 2D Matrix multiplication
@@ -455,7 +493,11 @@ public:
         return out;
     }
 
-    std::span<float> get_row_span(std::size_t i) const {
+    std::span<const float> get_row_span(std::size_t i) const {
+        return get_row_span(i, *this);
+    }
+
+    std::span<float> get_row_span(std::size_t i) {
         return get_row_span(i, *this);
     }
 

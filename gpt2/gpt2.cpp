@@ -46,13 +46,19 @@ export GPT2Config load_gpt2_config(const std::filesystem::path &path) {
                         "permitted range: {}",
                         key, val.dump())};
     };
-    return {
+    const GPT2Config config{
         .n_vocab = get_size_t_from_json(j, "vocab_size"),
         .n_ctx = get_size_t_from_json(j, "n_positions"),
         .n_embd = get_size_t_from_json(j, "n_embd"),
         .n_head = get_size_t_from_json(j, "n_head"),
         .n_layer = get_size_t_from_json(j, "n_layer"),
     };
+    if (config.n_embd % config.n_head != 0) {
+        throw std::invalid_argument{std::format(
+            "config.json: n_embd {} is not divisible by n_head {}",
+            config.n_embd, config.n_head)};
+    }
+    return config;
 }
 
 struct GPT2Weights {
@@ -63,29 +69,45 @@ struct GPT2Weights {
 
 export GPT2Weights load_gpt2_weights(const SafeTensorsLoader &loader,
                                      const GPT2Config &gpt2_config) {
+    const auto get = [&](const std::string &name,
+                         std::initializer_list<std::size_t> shape) {
+        Tensor tensor{loader.get_tensor(name)};
+        const std::vector<std::size_t> expected(shape);
+        if (tensor.shape() != expected) {
+            throw std::runtime_error{std::format(
+                "Weight {} has shape {}, expected {}", name, tensor.shape(),
+                expected)};
+        }
+        return tensor;
+    };
+    const std::size_t E = gpt2_config.n_embd;
+
     // Architecturally dependent on GPT2 itself
-    GPT2Weights weights{.wte = Tensor(loader.get_tensor("wte.weight")),
-                        .wpe = Tensor(loader.get_tensor("wpe.weight")),
-                        .ln_f_w = Tensor(loader.get_tensor("ln_f.weight")),
-                        .ln_f_b = Tensor(loader.get_tensor("ln_f.bias"))};
+    GPT2Weights weights{
+        .wte = get("wte.weight", {gpt2_config.n_vocab, E}),
+        .wpe = get("wpe.weight", {gpt2_config.n_ctx, E}),
+        .h = {},
+        .ln_f_w = get("ln_f.weight", {E}),
+        .ln_f_b = get("ln_f.bias", {E})};
     weights.h.reserve(gpt2_config.n_layer);
     for (std::size_t i = 0; i < gpt2_config.n_layer; i++) {
-        auto t = [&](std::string_view suffix) {
-            return Tensor(loader.get_tensor(std::format("h.{}.{}", i, suffix)));
+        auto t = [&](const std::string &suffix,
+                     std::initializer_list<std::size_t> shape) {
+            return get(std::format("h.{}.{}", i, suffix), shape);
         };
         weights.h.push_back(Block{
-            .ln_1_w = t("ln_1.weight"),
-            .ln_1_b = t("ln_1.bias"),
-            .attn_w = t("attn.c_attn.weight"),
-            .attn_b = t("attn.c_attn.bias"),
-            .attn_proj_w = t("attn.c_proj.weight"),
-            .attn_proj_b = t("attn.c_proj.bias"),
-            .ln_2_w = t("ln_2.weight"),
-            .ln_2_b = t("ln_2.bias"),
-            .mlp_fc_w = t("mlp.c_fc.weight"),
-            .mlp_fc_b = t("mlp.c_fc.bias"),
-            .mlp_proj_w = t("mlp.c_proj.weight"),
-            .mlp_proj_b = t("mlp.c_proj.bias"),
+            .ln_1_w = t("ln_1.weight", {E}),
+            .ln_1_b = t("ln_1.bias", {E}),
+            .attn_w = t("attn.c_attn.weight", {E, gpt2_config.qkv_dim()}),
+            .attn_b = t("attn.c_attn.bias", {gpt2_config.qkv_dim()}),
+            .attn_proj_w = t("attn.c_proj.weight", {E, E}),
+            .attn_proj_b = t("attn.c_proj.bias", {E}),
+            .ln_2_w = t("ln_2.weight", {E}),
+            .ln_2_b = t("ln_2.bias", {E}),
+            .mlp_fc_w = t("mlp.c_fc.weight", {E, gpt2_config.mlp_dim()}),
+            .mlp_fc_b = t("mlp.c_fc.bias", {gpt2_config.mlp_dim()}),
+            .mlp_proj_w = t("mlp.c_proj.weight", {gpt2_config.mlp_dim(), E}),
+            .mlp_proj_b = t("mlp.c_proj.bias", {E}),
         });
     }
     return weights;

@@ -40,6 +40,13 @@ TEST(SafeTensorsLoader, Gpt2HasExpectedShape) {
     EXPECT_EQ(w.ln_f_w.shape(), (std::vector{C.n_embd}));
 }
 
+TEST(SafeTensorsLoader, WeightShapeMismatchThrows) {
+    SafeTensorsLoader loader{CRISPY_DEFAULT_MODEL};
+    auto C = load_gpt2_config(MODEL_CONFIG_PATH);
+    C.n_embd = 384;
+    EXPECT_THROW(load_gpt2_weights(loader, C), std::runtime_error);
+}
+
 TEST(SafeTensorsLoader, HelloReferenceDumpHasExpectedShapes) {
     // Check first that the reference even exists
     if (!std::filesystem::exists(HELLO_REFERENCE_SAFETENSORS))
@@ -84,4 +91,8 @@ TEST(GPT2Config, NegValueThrows) {
 }
 TEST(GPT2Config, StringValueThrows) {
     EXPECT_THROW(load_gpt2_config(BAD_CONFIG_STRING_PATH), std::invalid_argument);
+}
+TEST(GPT2Config, IndivisibleHeadDimThrows) {
+    EXPECT_THROW(load_gpt2_config(BAD_CONFIG_INDIVISIBLE_PATH),
+                 std::invalid_argument);
 }

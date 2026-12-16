@@ -92,3 +92,39 @@ TEST(Tensor, FromTensorViewRejectsSizeMismatch) {
                           .data = std::as_bytes(std::span{values})};
     EXPECT_THROW(Tensor{view}, std::invalid_argument);
 }
+
+TEST(Tensor, SumRespectsStridesAndBroadcast) {
+    const Tensor t{std::vector<std::size_t>{2, 3},
+                   std::vector<float>{0, 1, 2, 3, 4, 5}};
+    EXPECT_FLOAT_EQ(t.sum(), 15.0f);
+    EXPECT_FLOAT_EQ(t.transpose().sum(), 15.0f);
+
+    const Tensor col{std::vector<std::size_t>{2, 1}, std::vector<float>{1, 2}};
+    EXPECT_FLOAT_EQ(col.broadcast_to({2, 3}).sum(), 9.0f);
+}
+
+TEST(Tensor, BroadcastsBothDirections) {
+    const Tensor row{std::vector<std::size_t>{3}, std::vector<float>{1, 2, 3}};
+    const Tensor mat{std::vector<std::size_t>{2, 3},
+                     std::vector<float>{10, 20, 30, 40, 50, 60}};
+
+    const auto row_plus_mat = row + mat;
+    EXPECT_EQ(row_plus_mat.shape(), (std::vector<std::size_t>{2, 3}));
+    for (std::size_t i = 0; i < 2; ++i) {
+        for (std::size_t j = 0; j < 3; ++j) {
+            EXPECT_FLOAT_EQ(row_plus_mat(i, j), row(j) + mat(i, j));
+        }
+    }
+
+    const auto row_minus_mat = row - mat;
+    EXPECT_FLOAT_EQ(row_minus_mat(1, 2), 3.0f - 60.0f);
+
+    const Tensor col{std::vector<std::size_t>{2, 1},
+                     std::vector<float>{100, 200}};
+    const auto outer = col + row;
+    EXPECT_EQ(outer.shape(), (std::vector<std::size_t>{2, 3}));
+    EXPECT_FLOAT_EQ(outer(1, 2), 203.0f);
+
+    const Tensor mismatch{std::vector<std::size_t>{2, 2}, 0.0f};
+    EXPECT_THROW(row + mismatch, std::invalid_argument);
+}
