@@ -291,28 +291,23 @@ public:
             // Attention
             Tensor fused_attn_out =
                 Tensor(std::vector{n_new, embedding_dim}, 0.0f);
-            std::vector<float> probs(n_new + cache.pos);
             const float scale =
                 1.0f / std::sqrt(static_cast<float>(head_embedding_dim));
-            auto v_acc = std::vector(
-                head_embedding_dim,
-                0.0f); // Allocate once, zero out per head only. This is faster
-                       // than always allocating the same thing
             for (std::size_t t = 0; t < n_new; ++t) {
+                // Heads are independent, each thread takes whole heads and
+                // writes only that head's 64 columns of fused_attn_out
+#pragma omp parallel for // Threading over heads
                 for (std::size_t h = 0; h < C_.n_head; ++h) {
+                    std::vector<float> probs(cache.pos + t + 1);
+                    std::vector<float> v_acc(head_embedding_dim, 0.0f);
                     const auto q = qkv.get_row_span(t).subspan(
                         h * head_embedding_dim, head_embedding_dim);
                     for (std::size_t s = 0; s <= t + cache.pos; ++s) {
                         const auto k = cache.k[l].get_row_span(s).subspan(
                             h * head_embedding_dim, head_embedding_dim);
-                        float dot = 0.0f;
-#pragma omp simd reduction(+ : dot) // SIMD vectorization hint to the compiler
-                        for (std::size_t d = 0; d < head_embedding_dim; ++d)
-                            dot += q[d] * k[d];
-                        probs[s] = dot * scale;
+                        probs[s] = dot(q, k) * scale;
                     }
-                    softmax(std::span{probs}.first(cache.pos + t + 1));
-                    std::ranges::fill(v_acc, 0.0f); // zero out the v_acc vector
+                    softmax(probs);
                     for (std::size_t s = 0; s <= t + cache.pos; ++s) {
                         const float p = probs[s];
                         const auto v_row = cache.v[l].get_row_span(s).subspan(
@@ -345,12 +340,7 @@ public:
         std::vector<float> logits(C_.n_vocab);
 #pragma omp parallel for // Threading of the for loop
         for (std::size_t v = 0; v < C_.n_vocab; ++v) {
-            const auto wr = W_.wte.get_row_span(v);
-            float acc = 0.0f;
-#pragma omp simd reduction(+ : acc) // SIMD vectorization hint to compiler
-            for (std::size_t c = 0; c < embedding_dim; ++c)
-                acc += xr[c] * wr[c];
-            logits[v] = acc;
+            logits[v] = dot(xr, W_.wte.get_row_span(v));
         }
         return Tensor(std::vector<std::size_t>{1, C_.n_vocab}, logits);
     }

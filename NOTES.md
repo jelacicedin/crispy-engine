@@ -117,4 +117,141 @@ xychart-beta
 Profiles (perf, ctx 1 and ctx 992): at ctx 1 the hot spots were matmul (40% self) and the logits loop inlined into forward (37%). Annotated: the logits loop did mulps but four serial addss per 4 floats (in-order float reduction, a dependency chain); matmul's axpy loop was fully scalar (movss/mulss/addss/movss): -O2's very-cheap vectorizer won't add the runtime alias check between out_row and b_row. Everything SSE (xmm, 4 floats) because of -march=x86-64. At ctx 992, Tensor::operator() showed up as its own 10.5%: member functions defined in a class body inside a named module are NOT implicitly inline, so every cache.k/v(s, col) was a real call. Attention did ~10x fewer multiply-adds than matmul in prefill but took the same time. Baseline reading: decode = ~89 ms weight work + attention that grows with context (+69 ms at 992, 44% of the step), and prefill only beat decode by 2.4x per token. ctx 992 decoding faster than ctx 900 in the second run is noise: repeat runs and take the median before comparing small differences.
 Reading the third run: the logits pragma took ctx 1 decode from ~69-75 to 56.7 ms; spans in q.k cut attention at 992 from +28 to +17 ms; prefill is unchanged (24.5 s) because it is matmul-bound and matmul was not touched. Decode is flat from 500 to 992 (72.5 / 72.9 / 73.8) after a jump from 200: either noise or the k/v caches outgrowing the CPU cache (~1.5 MB per layer each at 500 rows); unconfirmed, repeat runs first. Single runs vary by 5-10% (one run had ctx 1 slower than ctx 200), so a --repeat N option with median and spread in crispy_bench would make small changes measurable.
 v reorder: prefill at ctx 992 24.5 to 20.2 s. -march=native: small gain (19.5 s, decode at ctx 1 42.6 ms), within noise. One GCC 16 ICE (segfault) compiling the std module with -march=native; a rebuild succeeded, so it is intermittent. All 80 tests pass with FMA.
-Next: OpenMP threads (logits over v first), then matmul.
+OpenMP threads, step 1: `#pragma omp parallel for` on the logits loop only (find_package(OpenMP), OpenMP::OpenMP_CXX on crispy_tensor). Thread sweep with OMP_NUM_THREADS = 1, 2, 4, 8, 16; median of 3 runs per scenario.
+
+| threads | decode ms/tok, ctx 1 | decode ms/tok, ctx 200 | decode ms/tok, ctx 992 | prefill time, ctx 200 (s) | prefill time, ctx 992 (s) |
+|--------:|---------------------:|-----------------------:|-----------------------:|--------------------------:|--------------------------:|
+| no OpenMP (-march=native run) | 42.6 | 48.8 | 66.2 | 2.979 | 19.473 |
+| 1 | 78.0 | 79.5 | 102.3 | 3.257 | 21.039 |
+| 2 | 63.8 | 71.7 | 81.3 | 3.380 | 21.209 |
+| 4 | 39.4 | 46.4 | 63.4 | 2.795 | 19.168 |
+| 8 | 41.9 | 48.3 | 68.6 | 3.442 | 22.875 |
+| 16 | 38.6 | 48.8 | 63.6 | 2.946 | 18.856 |
+
+OMP_NUM_THREADS=1
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.076 |          13.2 |           75.8 |            32 |           2.496 |          78.0 |         12.8 |                     +0.0 |                   +0% |                               1.03x |           2.572 |
+| 200 |            200 |            3.257 |          61.4 |           16.3 |            32 |           2.545 |          79.5 |         12.6 |                     +1.5 |                   +2% |                               4.88x |           5.802 |
+| 500 |            500 |            8.900 |          56.2 |           17.8 |            32 |           2.933 |          91.6 |         10.9 |                    +13.6 |                  +17% |                               5.15x |          11.833 |
+| 900 |            900 |           19.561 |          46.0 |           21.7 |            32 |           3.126 |          97.7 |         10.2 |                    +19.7 |                  +25% |                               4.49x |          22.687 |
+| 992 |            992 |           21.039 |          47.1 |           21.2 |            32 |           3.274 |         102.3 |          9.8 |                    +24.3 |                  +31% |                               4.82x |          24.313 |
+
+OMP_NUM_THREADS=2
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.062 |          16.1 |           62.1 |            32 |           2.042 |          63.8 |         15.7 |                     +0.0 |                   +0% |                               1.03x |           2.104 |
+| 200 |            200 |            3.380 |          59.2 |           16.9 |            32 |           2.293 |          71.7 |         14.0 |                     +7.9 |                  +12% |                               4.24x |           5.673 |
+| 500 |            500 |            9.237 |          54.1 |           18.5 |            32 |           2.202 |          68.8 |         14.5 |                     +5.0 |                   +8% |                               3.72x |          11.439 |
+| 900 |            900 |           18.842 |          47.8 |           20.9 |            32 |           2.612 |          81.6 |         12.3 |                    +17.8 |                  +28% |                               3.90x |          21.454 |
+| 992 |            992 |           21.209 |          46.8 |           21.4 |            32 |           2.603 |          81.3 |         12.3 |                    +17.5 |                  +27% |                               3.80x |          23.812 |
+
+OMP_NUM_THREADS=4
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.043 |          23.4 |           42.7 |            32 |           1.261 |          39.4 |         25.4 |                     +0.0 |                   +0% |                               0.92x |           1.304 |
+| 200 |            200 |            2.795 |          71.6 |           14.0 |            32 |           1.485 |          46.4 |         21.5 |                     +7.0 |                  +18% |                               3.32x |           4.280 |
+| 500 |            500 |            8.609 |          58.1 |           17.2 |            32 |           1.696 |          53.0 |         18.9 |                    +13.6 |                  +35% |                               3.08x |          10.305 |
+| 900 |            900 |           16.889 |          53.3 |           18.8 |            32 |           2.059 |          64.3 |         15.5 |                    +24.9 |                  +63% |                               3.43x |          18.948 |
+| 992 |            992 |           19.168 |          51.8 |           19.3 |            32 |           2.029 |          63.4 |         15.8 |                    +24.0 |                  +61% |                               3.28x |          21.197 |
+
+OMP_NUM_THREADS=8
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.038 |          26.6 |           37.6 |            32 |           1.342 |          41.9 |         23.8 |                     +0.0 |                   +0% |                               1.11x |           1.380 |
+| 200 |            200 |            3.442 |          58.1 |           17.2 |            32 |           1.546 |          48.3 |         20.7 |                     +6.4 |                  +15% |                               2.81x |           4.988 |
+| 500 |            500 |            9.304 |          53.7 |           18.6 |            32 |           1.745 |          54.5 |         18.3 |                    +12.6 |                  +30% |                               2.93x |          11.049 |
+| 900 |            900 |           18.717 |          48.1 |           20.8 |            32 |           2.238 |          69.9 |         14.3 |                    +28.0 |                  +67% |                               3.36x |          20.955 |
+| 992 |            992 |           22.875 |          43.4 |           23.0 |            32 |           2.195 |          68.6 |         14.6 |                    +26.7 |                  +64% |                               2.98x |          25.070 |
+
+OMP_NUM_THREADS=16
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.041 |          24.3 |           41.2 |            32 |           1.235 |          38.6 |         25.9 |                     +0.0 |                   +0% |                               0.94x |           1.276 |
+| 200 |            200 |            2.946 |          67.9 |           14.7 |            32 |           1.563 |          48.8 |         20.5 |                    +10.2 |                  +26% |                               3.31x |           4.509 |
+| 500 |            500 |            8.064 |          62.0 |           16.1 |            32 |           1.686 |          52.7 |         19.0 |                    +14.1 |                  +37% |                               3.27x |           9.750 |
+| 900 |            900 |           17.071 |          52.7 |           19.0 |            32 |           1.933 |          60.4 |         16.6 |                    +21.8 |                  +56% |                               3.18x |          19.004 |
+| 992 |            992 |           18.856 |          52.6 |           19.0 |            32 |           2.036 |          63.6 |         15.7 |                    +25.0 |                  +65% |                               3.35x |          20.892 |
+
+- With 1 thread it's slower than without OpenMP: 78.0 vs 42.6 ms/tok at ctx 1. In the function GCC generates for the parallel loop (`forward._omp_fn.0`), the inner `simd reduction` is no longer vectorized: scalar `vfmadd231ss` on xmm, with `acc` stored on the stack.
+- Threads recover that loss and little more: the best is 38.6 ms/tok (16 threads), only about 10% better than no OpenMP. There's no gain beyond 4 threads.
+- Prefill is unchanged: in prefill the logits are computed for one row only.
+- Fix to try: move the dot product into its own small function (vectorized there) and call it from the parallel loop, then sweep again.
+- Noise: single outliers remain, e.g. 155.9 ms/tok for 2 threads at ctx 500.
+OpenMP threads, step 2: `dot()` in ops (vectorized on its own, used for logits and q.k) and `#pragma omp parallel for` over the 12 heads in attention, with `probs` and `v_acc` declared per head. Logits loop still parallel over v. Median of 3 runs per scenario (16 threads incomplete, see below).
+
+| threads | decode ms/tok, ctx 1 | decode ms/tok, ctx 200 | decode ms/tok, ctx 992 | prefill time, ctx 200 (s) | prefill time, ctx 992 (s) |
+|--------:|---------------------:|-----------------------:|-----------------------:|--------------------------:|--------------------------:|
+| no OpenMP (-march=native run) | 42.6 | 48.8 | 66.2 | 2.979 | 19.473 |
+| logits-only, best (16 threads) | 38.6 | 48.8 | 63.6 | 2.946 | 18.856 |
+| 1 | 45.8 | 50.8 | 66.3 | 2.831 | 19.112 |
+| 2 | 40.5 | 51.4 | 59.1 | 3.949 | 19.476 |
+| 4 | 37.4 | 39.5 | 50.6 | 3.564 | 19.549 |
+| 8 | 44.1 | 45.3 | 60.2 | 3.830 | 23.508 |
+| 16 | 158.2 | 149.5 | 189.4 | 21.928 | 146.108 |
+
+OMP_NUM_THREADS=1 (3 runs)
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.044 |          23.0 |           43.5 |            32 |           1.466 |          45.8 |         21.8 |                     +0.0 |                   +0% |                               1.05x |           1.510 |
+| 200 |            200 |            2.831 |          70.7 |           14.1 |            32 |           1.627 |          50.8 |         19.7 |                     +5.0 |                  +11% |                               3.59x |           4.458 |
+| 500 |            500 |            8.272 |          60.4 |           16.6 |            32 |           1.869 |          58.4 |         17.1 |                    +12.6 |                  +28% |                               3.53x |          10.141 |
+| 900 |            900 |           16.848 |          53.4 |           18.7 |            32 |           2.084 |          65.1 |         15.4 |                    +19.3 |                  +42% |                               3.48x |          18.932 |
+| 992 |            992 |           19.112 |          51.9 |           19.3 |            32 |           2.120 |          66.3 |         15.1 |                    +20.5 |                  +45% |                               3.44x |          21.232 |
+
+OMP_NUM_THREADS=2 (3 runs)
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.039 |          25.6 |           39.1 |            32 |           1.297 |          40.5 |         24.7 |                     +0.0 |                   +0% |                               1.04x |           1.336 |
+| 200 |            200 |            3.949 |          50.6 |           19.8 |            32 |           1.646 |          51.4 |         19.4 |                    +10.9 |                  +27% |                               2.60x |           5.595 |
+| 500 |            500 |            8.243 |          60.7 |           16.5 |            32 |           1.527 |          47.7 |         21.0 |                     +7.2 |                  +18% |                               2.90x |           9.770 |
+| 900 |            900 |           17.747 |          50.7 |           19.7 |            32 |           1.798 |          56.2 |         17.8 |                    +15.7 |                  +39% |                               2.85x |          19.545 |
+| 992 |            992 |           19.476 |          50.9 |           19.6 |            32 |           1.892 |          59.1 |         16.9 |                    +18.6 |                  +46% |                               3.01x |          21.368 |
+
+OMP_NUM_THREADS=4 (3 runs)
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.037 |          26.7 |           37.5 |            32 |           1.197 |          37.4 |         26.7 |                     +0.0 |                   +0% |                               1.00x |           1.234 |
+| 200 |            200 |            3.564 |          56.1 |           17.8 |            32 |           1.263 |          39.5 |         25.3 |                     +2.1 |                   +6% |                               2.22x |           4.827 |
+| 500 |            500 |            9.606 |          52.1 |           19.2 |            32 |           1.395 |          43.6 |         22.9 |                     +6.2 |                  +17% |                               2.27x |          11.001 |
+| 900 |            900 |           16.270 |          55.3 |           18.1 |            32 |           1.712 |          53.5 |         18.7 |                    +16.1 |                  +43% |                               2.96x |          17.982 |
+| 992 |            992 |           19.549 |          50.7 |           19.7 |            32 |           1.619 |          50.6 |         19.8 |                    +13.2 |                  +35% |                               2.57x |          21.168 |
+
+OMP_NUM_THREADS=8 (3 runs)
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.046 |          21.7 |           46.1 |            32 |           1.412 |          44.1 |         22.7 |                     +0.0 |                   +0% |                               0.96x |           1.458 |
+| 200 |            200 |            3.830 |          52.2 |           19.2 |            32 |           1.451 |          45.3 |         22.1 |                     +1.2 |                   +3% |                               2.36x |           5.281 |
+| 500 |            500 |           10.697 |          46.7 |           21.4 |            32 |           1.624 |          50.7 |         19.7 |                     +6.6 |                  +15% |                               2.37x |          12.321 |
+| 900 |            900 |           20.329 |          44.3 |           22.6 |            32 |           1.667 |          52.1 |         19.2 |                     +8.0 |                  +18% |                               2.31x |          21.996 |
+| 992 |            992 |           23.508 |          42.2 |           23.7 |            32 |           1.927 |          60.2 |         16.6 |                    +16.1 |                  +37% |                               2.54x |          25.435 |
+
+OMP_NUM_THREADS=16 (incomplete: 2 runs for ctx 1/200/500, 1 run for ctx 900/992 (stopped))
+
+| ctx | prefill tokens | prefill time (s) | prefill tok/s | prefill ms/tok | decode tokens | decode time (s) | decode ms/tok | decode tok/s | decode ms/tok over ctx 1 | decode over ctx 1 (%) | prefill speedup per token vs decode | total timed (s) |
+|----:|---------------:|-----------------:|--------------:|---------------:|--------------:|----------------:|--------------:|-------------:|-------------------------:|----------------------:|------------------------------------:|----------------:|
+|   1 |              1 |            0.122 |           8.3 |          119.8 |            32 |           5.060 |         158.2 |          6.5 |                     +0.0 |                   +0% |                               1.32x |           5.182 |
+| 200 |            200 |           21.928 |           9.2 |          109.3 |            32 |           4.784 |         149.5 |          7.0 |                     -8.7 |                   -5% |                               1.37x |          26.712 |
+| 500 |            500 |           61.233 |           8.2 |          122.0 |            32 |           7.060 |         220.6 |          4.5 |                    +62.4 |                  +39% |                               1.81x |          68.293 |
+| 900 |            900 |          133.273 |           6.8 |          147.1 |            32 |           6.163 |         192.6 |          5.2 |                    +34.4 |                  +22% |                               1.31x |         139.436 |
+| 992 |            992 |          146.108 |           6.8 |          147.1 |            32 |           6.060 |         189.4 |          5.3 |                    +31.2 |                  +20% |                               1.29x |         152.168 |
+
+- The dot() fix worked: 1 thread is back at the no-OpenMP level (45.8 ms/tok at ctx 1).
+- 4 threads is best: 37.4 ms/tok at ctx 1, 50.6 at ctx 992, against 42.6 / 66.2 without OpenMP.
+- 8 threads is no better than 4.
+- 16 threads collapses: prefill at ctx 992 takes 146 s and decode runs at ~190 ms/tok. I stopped the sweep early. A likely cause: 12 heads leave threads without work, and idle OpenMP threads busy-wait; in prefill there's one parallel region per (layer, token). Not confirmed. Next try `OMP_WAIT_POLICY=passive`.
+- Prefill is unchanged (~19.5 s): matmul isn't threaded yet.
+- Noise: the first 2-thread run had outliers (222.7 ms/tok at ctx 200).
+Next: check 16 threads with OMP_WAIT_POLICY=passive; then matmul threading (rows in prefill, column chunks in decode).
+
+15.12.2026 (evening) - Phase 2 prep: HIP on NVIDIA in WSL (work laptop, RTX A4000 Laptop GPU, sm_86). CUDA 12.8 toolkit (wsl-ubuntu repo, toolkit only), gcc-14 as nvcc host compiler (12.8 rejects GCC 15), hip-dev + hip-runtime-nvidia from ROCm 7.2 (noble suite). Patched the glibc 2.43 noexcept clash (sinpi/cospi/rsqrt) in /usr/local/cuda-12.8/.../crt/math_functions.h, backup .orig; reapply after CUDA updates. CLion: CMake root rocm-examples/HIP-Basic, toolchain WSL-CUDA (gcc-14/g++-14), profile Debug-CUDA (-DROCM_EXAMPLES_GPU_LANGUAGE=CUDA, nvcc 12.8, CUDA host compiler g++-14, arch 86, ROCM_PATH=/opt/rocm); configures and builds. Open: CLion code insight for .hip fails because its nvcc query ignores profile env/flags and picks gcc 15. Full write-up in the vault: "Crispy Engine - HIP on NVIDIA in WSL (session notes)".
+Next: ~/cuda-env.sh with `export NVCC_CCBIN=/usr/bin/g++-14` -> WSL-CUDA toolchain "Add environment -> From file", drop NVCC_CCBIN from the profile, reset cache; run hip_device_query; then saxpy + HIP_CHECK (Common/example_utils.hpp) with the PMPP data-parallelism chapter. Reading order: saxpy, events, bandwidth, shared_memory, matrix_multiplication, warp_shuffle, dynamic_shared.

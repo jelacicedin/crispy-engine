@@ -122,6 +122,15 @@ export std::int32_t argmax(const std::span<const float> logit) {
     return std::distance(logit.begin(), it);
 }
 
+export float dot(const std::span<const float> a,
+                 const std::span<const float> b) {
+    float acc = 0.0f;
+#pragma omp simd reduction(+ : acc)
+    for (std::size_t i = 0; i < a.size(); ++i)
+        acc += a[i] * b[i];
+    return acc;
+}
+
 // Sampling: logits -> one token id. Model-agnostic: only logits and history.
 export struct SamplingParams {
     // <= 0 means greedy (argmax); everything below is then ignored
